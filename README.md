@@ -254,8 +254,8 @@ import {
 
 bot.use(errorHandler({ reply: "服务开小差了，请稍后再试~" }));
 bot.use(messageFilter({ skipSelfEcho: true, dedupWindowMs: 5000 }));
-bot.use(contentSanitizer({ stripBotMention: true }));
 bot.use(mentionGate({ requireMentionInGroup: true }));
+bot.use(contentSanitizer({ stripBotMention: true }));   // 注意：必须在 mentionGate 之后
 bot.use(rateLimiter({ perUser: { limit: 5, windowMs: 5000 } }));
 
 // 自定义中间件
@@ -275,6 +275,12 @@ bot.on("message", async (ctx, msg) => {
 });
 ```
 
+> **顺序很重要**：`contentSanitizer` 会移除消息中的 `@机器人` 段，
+> 因此 `mentionGate`（依赖 @ 判断是否响应）必须排在它之前。
+> 推荐顺序：`errorHandler` → `messageFilter` → `rateLimiter` → `accessPolicy`
+> → `mentionGate` → `contentSanitizer` → `quoteRef` → `historyBuffer`
+> → `envelopeFormatter` → `typingIndicator` → `slashCommand`。
+>
 > Serverless 说明：内置中间件使用**实例级内存**保存状态（去重窗口、限流计数等）。
 > 同一实例内有效；若需跨实例严格限流，请自行实现并注入外部存储。
 

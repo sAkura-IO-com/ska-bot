@@ -9,7 +9,7 @@
 
 import { randomInt } from "../utils/format.js";
 import { md5 } from "../utils/crypto.js";
-import { isBase64Source, isHttpUrl } from "../utils/file.js";
+import { isHttpUrl } from "../utils/file.js";
 import type {
   AnyMessageElem,
   MessageElem,
@@ -98,6 +98,20 @@ export class MessageBuilder {
   async build(message: Sendable): Promise<BuildResult> {
     await this.processMessage(message);
     this.processButtons();
+
+    // 未显式指定类型时的兜底：
+    //   - markdown 权限开启且是纯文本 → 转为 markdown（msg_type=2）
+    //   - 否则按纯文本发送（msg_type=0）
+    if (this.messagePayload.msg_type === undefined && !this.isFile) {
+      const content = this.messagePayload.content;
+      if (this.options.markdownSupport && content && content.trim().length > 0) {
+        this.messagePayload.markdown = { content };
+        this.messagePayload.content = "";
+        this.messagePayload.msg_type = 2;
+      } else {
+        this.messagePayload.msg_type = 0;
+      }
+    }
 
     return {
       messagePayload: this.messagePayload,
@@ -260,10 +274,34 @@ export class MessageBuilder {
   private processButtons(): void {
     if (this.buttons.length === 0) return;
 
-    // 引用已有模板
-    const templateRef = this.buttons.find((button) => typeof button.id === "string" && button.buttons === undefined);
+    // 已经是完整的键盘结构（例如 segment.buttons 产物），直接使用
+    const complete = this.buttons.find(
+      (button) =>
+        typeof button === "object" &&
+        button !== null &&
+        "content" in button &&
+        typeof (button as { content?: unknown }).content === "object",
+    );
+    if (complete) {
+      this.messagePayload.keyboard = { ...complete, bot_appid: this.options.appid };
+      if (this.messagePayload.msg_type === undefined) this.messagePayload.msg_type = 2;
+      return;
+    }
+
+    // 引用已有按钮组模板：形如 { id: "template-id" }，仅含 id
+    const templateRef = this.buttons.find(
+      (button) =>
+        typeof button === "object" &&
+        button !== null &&
+        typeof button.id === "string" &&
+        !("content" in button) &&
+        !("render_data" in button) &&
+        !("action" in button) &&
+        Object.keys(button).length === 1,
+    );
     if (templateRef) {
       this.messagePayload.keyboard = { id: templateRef.id, bot_appid: this.options.appid };
+      if (this.messagePayload.msg_type === undefined) this.messagePayload.msg_type = 2;
       return;
     }
 

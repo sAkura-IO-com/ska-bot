@@ -64,12 +64,13 @@ export class MediaApi {
    * 上传媒体并返回 `file_info`。
    *
    * @param fileType 媒体类型
-   * @param source 上传源
+   * @param source 上传源（需包含 `targetId` 与 `targetType`）
    */
-  async uploadMedia(fileType: MediaFileType, source: UploadSource & { fileName?: string }): Promise<UploadMediaResponse> {
-    const targetId = (source as UploadOptions).targetId;
-    const targetType = (source as UploadOptions).targetType;
-    if (!targetId || !targetType) {
+  async uploadMedia(
+    fileType: MediaFileType,
+    source: UploadSource & { targetId?: string; targetType?: UploadScope; fileName?: string },
+  ): Promise<UploadMediaResponse> {
+    if (!source.targetId || !source.targetType) {
       throw new Error("uploadMedia 需要 targetId 与 targetType（c2c / group）");
     }
     return this.upload(fileType, source as UploadOptions & { targetId: string; targetType: UploadScope });

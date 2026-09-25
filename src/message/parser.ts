@@ -69,7 +69,13 @@ export function parseMessage(payload: ParseOptions): ParseResult {
 
   while (template.length > 0) {
     const match = template.match(regex)?.[0];
-    if (!match) break;
+    if (!match) {
+      // 剩余部分没有任何富元素，整体作为文本
+      elements.push({ type: "text", data: { text: template } });
+      brief += template;
+      plainText += template;
+      break;
+    }
 
     const index = template.indexOf(match);
     const prevText = template.slice(0, index);

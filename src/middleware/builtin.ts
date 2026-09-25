@@ -7,14 +7,29 @@
  *
  * 注意：内置中间件在 Serverless 下使用的是**实例级内存**状态；
  * 多实例部署时若需要跨实例共享，请自行实现并注入外部存储。
+ *
+ * 推荐的注册顺序（涉及文本改写的中间件要排在门控之后）：
+ * ```ts
+ * bot.use(errorHandler());                                   // 最先：兜住所有下游异常
+ * bot.use(messageFilter({ skipSelfEcho: true }));            // 过滤自回声 / 重复 / 空消息
+ * bot.use(rateLimiter());                                    // 限流
+ * bot.use(accessPolicy({ allow: [...] }));                   // 访问控制
+ * bot.use(mentionGate({ requireMentionInGroup: true }));     // @ 门控（需在清洗之前）
+ * bot.use(contentSanitizer({ stripBotMention: true }));      // 清洗：会移除 @机器人 段
+ * bot.use(quoteRef());
+ * bot.use(historyBuffer());
+ * bot.use(envelopeFormatter());
+ * bot.use(typingIndicator());
+ * bot.use(slashCommand());
+ * ```
  */
 
 import type { Middleware, MiddlewareContext } from "./types.js";
 import type { MessageElem } from "../message/elements.js";
-import type { MessageEvent } from "../events/types.js";
 import type { Dict } from "../utils/object.js";
 import { formatErrorMessage } from "../utils/format.js";
 import { collapseWhitespace } from "../utils/object.js";
+import { extractPlainText } from "../message/parser.js";
 
 // ============ 错误处理 ============
 
@@ -137,20 +152,23 @@ export function contentSanitizer(options: ContentSanitizerOptions = {}): Middlew
 
   return async (ctx, next) => {
     const message = ctx.message;
-    let text = message.plain_text ?? "";
 
+    // 先按消息段剔除「@机器人」，再据此重算纯文本，避免正则错配昵称
     if (stripBotMention) {
-      const ids = new Set([...(options.selfIds ?? []), String(ctx.state.selfId ?? "")]);
-      for (const id of ids) {
-        if (!id) continue;
-        text = text.replace(new RegExp(`@${escapeRegExp(id)}\\s*`, "g"), "");
-      }
-      // 移除已解析的 @机器人 段
-      message.message = message.message.filter(
+      const ids = new Set<string>([
+        ...(options.selfIds ?? []),
+        String(ctx.state.selfId ?? ""),
+      ].filter(Boolean));
+
+      const filtered = message.message.filter(
         (elem) => !(elem.type === "at" && ids.has(String((elem.data as { user_id: string }).user_id))),
       );
+
+      message.message = filtered;
+      message.plain_text = extractPlainText(filtered);
     }
 
+    let text = message.plain_text ?? "";
     if (collapse) text = collapseWhitespace(text);
     if (trim) text = text.trim();
 
@@ -159,10 +177,6 @@ export function contentSanitizer(options: ContentSanitizerOptions = {}): Middlew
 
     await next();
   };
-}
-
-function escapeRegExp(input: string): string {
-  return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 // ============ 限流 ============

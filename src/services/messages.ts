@@ -61,17 +61,14 @@ export class MessageApi {
     this.markdownSupport = config.markdownSupport === true;
   }
 
-  /** 发送纯文本或 Markdown。 */
+  /** 发送纯文本或 Markdown（依据 `markdownSupport` 自动选择）。 */
   async sendText(
     scope: Exclude<ChatScope, "channel" | "dm">,
     targetId: string,
     content: string,
     options: SendOptions = {},
   ): Promise<MessageResponse> {
-    return this.send(scope, targetId, options.msgId ? content : content, {
-      ...options,
-      // 文本走 content 字段
-    } as SendOptions);
+    return this.send(scope, targetId, content, options);
   }
 
   /**

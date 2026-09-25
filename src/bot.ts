@@ -26,11 +26,11 @@ import { segment } from "./message/segment.js";
 import { MessageBuilder } from "./message/builder.js";
 import type { Sendable } from "./message/elements.js";
 import { createMiddlewareContext, runMiddlewareChain } from "./middleware/types.js";
-import type { Middleware, MiddlewareContext } from "./middleware/types.js";
+import type { Middleware } from "./middleware/types.js";
 import { resolveLogger } from "./logger.js";
 import { UploadCache } from "./utils/upload-cache.js";
 import { MediaFileType } from "./types.js";
-import type { Logger, LogLevel, MessageResponse, StreamInputState, UploadMediaResponse } from "./types.js";
+import type { Logger, LogLevel, MessageResponse, UploadMediaResponse } from "./types.js";
 import { resolveIntents, LARGE_FILE_THRESHOLD, Intents } from "./constants.js";
 import type { IntentName } from "./constants.js";
 import { parseEvent } from "./events/registry.js";
@@ -266,13 +266,13 @@ export class Bot implements WebhookCapable {
     names: Array<keyof EventMap>,
   ): Promise<void> {
     const ctx = createMiddlewareContext({ message: event, log: this.logger });
-    ctx.state.selfId = this.selfId ?? undefined;
+    ctx.state.selfId = this.selfId ?? await this.resolveSelfId();
     ctx.state.api = this.buildMessageApi(event);
 
     try {
       await runMiddlewareChain(this.middlewares, ctx, async () => {
         for (const name of names) {
-          await this.emit(name, event, ctx);
+          await this.emit(name, event, ctx, { rethrow: true });
         }
       });
 
@@ -328,7 +328,12 @@ export class Bot implements WebhookCapable {
     await this.emit("raw_event", ctx);
   }
 
-  private async emit(event: string, payload: unknown, extra?: unknown): Promise<void> {
+  private async emit(
+    event: string,
+    payload: unknown,
+    extra?: unknown,
+    options: { rethrow?: boolean } = {},
+  ): Promise<void> {
     // 逐级派发：message.group.at → message.group → message
     const parts = event.split(".");
     const names: string[] = [];
@@ -343,6 +348,7 @@ export class Bot implements WebhookCapable {
         try {
           await (handler as (a: unknown, b?: unknown) => unknown)(payload, extra);
         } catch (error) {
+          if (options.rethrow) throw error;
           this.logger.error?.(
             `[ska-bot:bot] 事件 "${name}" 处理异常: ${formatErrorMessage(error)}`,
           );
@@ -599,6 +605,26 @@ export class Bot implements WebhookCapable {
     const info = await this.botService.getSelfInfo();
     this.selfId = info.id ?? this.selfId;
     return info as Dict;
+  }
+
+  /**
+   * 解析机器人自身 ID。
+   *
+   * 群聊 / 单聊场景无法从消息本身推断机器人 ID，因此在首次需要时拉取一次
+   * `GET /users/@me` 并缓存。缓存按需失效，不依赖定时器。
+   */
+  private async resolveSelfId(): Promise<string | undefined> {
+    if (this.selfId) return this.selfId;
+    try {
+      const info = await this.botService.getSelfInfo();
+      if (info.id) {
+        this.selfId = info.id;
+        return info.id;
+      }
+    } catch (error) {
+      this.logger.debug?.(`[ska-bot:bot] 获取自身信息失败: ${formatErrorMessage(error)}`);
+    }
+    return undefined;
   }
 
   /** 强制刷新 access_token。 */

@@ -21,10 +21,12 @@ export const bot = new Bot({
 });
 
 // ── 中间件（顺序即执行顺序）──
+// 注意：mentionGate 必须早于 contentSanitizer，
+// 否则 @机器人 段会先被清洗掉，导致门控无法判断是否被 @。
 bot.use(errorHandler({ reply: "服务开小差了，请稍后再试~" }));
 bot.use(messageFilter({ skipSelfEcho: true, dedupWindowMs: 5000 }));
-bot.use(contentSanitizer({ stripBotMention: true }));
 bot.use(mentionGate({ requireMentionInGroup: true, alwaysAnswerC2C: true }));
+bot.use(contentSanitizer({ stripBotMention: true }));
 
 // ── 单聊 ──
 bot.on("message.private.friend", async (msg) => {
