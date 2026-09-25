@@ -82,6 +82,8 @@ export class MessageBuilder {
   private isFile = false;
   private brief = "";
   private readonly buttons: Dict[] = [];
+  /** 是否包含只能在纯文本中渲染的内联标记（@ / 表情 / 频道链接）。 */
+  private hasInlineMarkup = false;
 
   constructor(options: BuildOptions) {
     this.options = options;
@@ -100,11 +102,21 @@ export class MessageBuilder {
     this.processButtons();
 
     // 未显式指定类型时的兜底：
-    //   - markdown 权限开启且是纯文本 → 转为 markdown（msg_type=2）
-    //   - 否则按纯文本发送（msg_type=0）
+    //   - 纯文本 + 有 markdown 权限 + 不含 @ / 表情 → 转为 markdown（msg_type=2）
+    //   - 其余情况按纯文本发送（msg_type=0）
+    //
+    // 说明：平台的 @ 提及（<qqbot-at-user>）只在 content 文本中渲染，
+    // 一旦走 markdown 就会被当作文本原样输出，因此含 @ / 表情的消息
+    // 强制保留为文本类型。
     if (this.messagePayload.msg_type === undefined && !this.isFile) {
       const content = this.messagePayload.content;
-      if (this.options.markdownSupport && content && content.trim().length > 0) {
+      const hasInlineMarkup = this.hasInlineMarkup;
+      if (
+        this.options.markdownSupport &&
+        !hasInlineMarkup &&
+        content &&
+        content.trim().length > 0
+      ) {
         this.messagePayload.markdown = { content };
         this.messagePayload.content = "";
         this.messagePayload.msg_type = 2;
@@ -152,6 +164,7 @@ export class MessageBuilder {
         this.handleAt(elem.data as { user_id: "all" | string });
         break;
       case "link":
+        this.hasInlineMarkup = true;
         this.messagePayload.content += `<#${elem.data.channel_id}>`;
         this.brief += `<link,channel=${elem.data.channel_id}>`;
         break;
@@ -160,6 +173,7 @@ export class MessageBuilder {
         this.brief += String(elem.data.text ?? "");
         break;
       case "face":
+        this.hasInlineMarkup = true;
         this.messagePayload.content += `<emoji:${elem.data.id}>`;
         this.brief += `<face,id=${elem.data.id}>`;
         break;
@@ -209,6 +223,7 @@ export class MessageBuilder {
   }
 
   private handleAt(data: { user_id: "all" | string }): void {
+    this.hasInlineMarkup = true;
     if (data.user_id === "all") {
       this.messagePayload.content += "<qqbot-at-everyone />";
       this.brief += "<at,everyone>";

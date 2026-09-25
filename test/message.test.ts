@@ -275,3 +275,44 @@ describe("Sendable 类型兼容", () => {
     expect(r2.messagePayload.content).toBe('a<qqbot-at-user id="u1" />');
   });
 });
+
+describe("markdown 与内联标记的互斥规则", () => {
+  it("纯文本 + markdown 权限 → markdown 类型", async () => {
+    const result = await new MessageBuilder({ appid: "1", markdownSupport: true }).build(
+      segment.text("# 标题"),
+    );
+    expect(result.messagePayload.msg_type).toBe(2);
+    expect(result.messagePayload.markdown).toEqual({ content: "# 标题" });
+    expect(result.messagePayload.content).toBe("");
+  });
+
+  it("含 @ 时保持文本类型（@ 只在 content 中渲染）", async () => {
+    const result = await new MessageBuilder({ appid: "1", markdownSupport: true }).build([
+      segment.at("u1"),
+      segment.text(" 你好"),
+    ]);
+    expect(result.messagePayload.msg_type).toBe(0);
+    expect(result.messagePayload.markdown).toBeUndefined();
+    expect(result.messagePayload.content).toBe('<qqbot-at-user id="u1" /> 你好');
+  });
+
+  it("含表情时保持文本类型", async () => {
+    const result = await new MessageBuilder({ appid: "1", markdownSupport: true }).build([
+      segment.text("hi"),
+      segment.face(4),
+    ]);
+    expect(result.messagePayload.msg_type).toBe(0);
+  });
+
+  it("无 markdown 权限时始终为文本类型", async () => {
+    const result = await new MessageBuilder({ appid: "1" }).build(segment.text("# 标题"));
+    expect(result.messagePayload.msg_type).toBe(0);
+    expect(result.messagePayload.content).toBe("# 标题");
+  });
+
+  it("显式指定 markdown 段时内容不走 content", async () => {
+    const result = await new MessageBuilder({ appid: "1" }).build(segment.markdown("# t"));
+    expect(result.messagePayload.msg_type).toBe(2);
+    expect(result.messagePayload.markdown).toEqual({ content: "# t" });
+  });
+});
