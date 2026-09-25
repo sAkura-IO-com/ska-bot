@@ -198,11 +198,21 @@ await bot.sendMessage({
   message: [segment.reply(msgId), segment.text("回复")],
 });
 
-// 3) 事件处理器内直接用消息对象
+// 3) 在事件回调中直接使用 bot
 bot.on("message.group.at", async (msg) => {
-  const api = (msg as any); // 通过 ctx 获取更佳，见「中间件」
+  await bot.group(msg.group_id!).send([
+    segment.reply(msg.id),
+    segment.at(msg.sender.user_id),
+    segment.text(" 你好"),
+  ]);
 });
 ```
+
+> **markdown 与 @ 的互斥规则**：QQ 平台的 `@提及`（`<qqbot-at-user>`）与系统表情
+> 只在**纯文本** `content` 中渲染。因此当消息包含 @ / 表情 / 频道链接时，
+> SDK 会自动保持文本类型（`msg_type=0`）；仅当消息是不含这些标记的纯文本
+> 且机器人具备 markdown 权限时，才自动以 `msg_type=2` 发送。
+> 需要强行走 markdown 时，请显式使用 `segment.markdown(...)`。
 
 ### 富媒体
 
