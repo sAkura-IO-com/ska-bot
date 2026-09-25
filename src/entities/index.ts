@@ -280,8 +280,17 @@ export class Channel {
     return this.ctx.guildService.removeReaction(this.id, messageId, emojiId, type);
   }
 
+  getMessage(messageId: string) {
+    return this.ctx.guildService.getChannelMessage(this.id, messageId);
+  }
+
   update(patch: Parameters<GuildService["updateChannel"]>[1]) {
     return this.ctx.guildService.updateChannel(this.id, patch);
+  }
+
+  /** 频道消息表态。 */
+  reactionUsers(messageId: string, emojiId: string, type?: number) {
+    return this.ctx.guildService.getReactionUsers(this.id, messageId, emojiId, type);
   }
 
   delete() {
@@ -355,6 +364,26 @@ export class Guild {
 
   announce(channelId: string, messageId: string) {
     return this.ctx.guildService.setAnnounce(this.id, channelId, messageId);
+  }
+
+  removeAnnounce(messageId: string) {
+    return this.ctx.guildService.removeAnnounce(this.id, messageId);
+  }
+
+  muteMember(userId: string, options?: { seconds?: number; endTime?: number }) {
+    return this.ctx.guildService.muteMember(this.id, userId, options);
+  }
+
+  unmuteMember(userId: string) {
+    return this.ctx.guildService.unmuteMember(this.id, userId);
+  }
+
+  addMemberRole(userId: string, roleId: string, channelId?: string) {
+    return this.ctx.guildService.addMemberRole(this.id, userId, roleId, channelId);
+  }
+
+  removeMemberRole(userId: string, roleId: string, channelId?: string) {
+    return this.ctx.guildService.removeMemberRole(this.id, userId, roleId, channelId);
   }
 }
 

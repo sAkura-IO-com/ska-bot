@@ -62,9 +62,10 @@ export const guildRoutes = {
   members: (guildId: string) => `/guilds/${guildId}/members`,
   member: (guildId: string, memberId: string) => `/guilds/${guildId}/members/${memberId}`,
   mute: (guildId: string) => `/guilds/${guildId}/mute`,
-  muteMembers: (guildId: string) => `/guilds/${guildId}/mute`,
+  muteMembers: (guildId: string) => `/guilds/${guildId}/members/mute`,
   kickMember: (guildId: string, memberId: string) => `/guilds/${guildId}/members/${memberId}`,
   accessApis: (guildId: string) => `/guilds/${guildId}/api_permission`,
+  applyAccess: (guildId: string) => `/guilds/${guildId}/api_permission/demand`,
   announce: (guildId: string) => `/guilds/${guildId}/announces`,
   deleteAnnounce: (guildId: string, messageId: string) => `/guilds/${guildId}/announces/${messageId}`,
 };

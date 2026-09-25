@@ -91,10 +91,26 @@ export class GuildService {
 
   // ============ 频道 ============
 
-  /** 获取机器人加入的频道列表。 */
+  /** 获取机器人加入的频道列表（自动翻页）。 */
   async getList(): Promise<GuildInfo[]> {
     const token = await this.token();
-    return this.client.request<GuildInfo[]>(token, "GET", guildRoutes.list());
+    const guilds: GuildInfo[] = [];
+    let after = "0";
+
+    for (let page = 0; page < 100; page++) {
+      const batch = await this.client.request<GuildInfo[]>(
+        token,
+        "GET",
+        `${guildRoutes.list()}?after=${after}&limit=100`,
+      );
+      if (!Array.isArray(batch) || batch.length === 0) break;
+      guilds.push(...batch);
+      if (batch.length < 100) break;
+      after = batch[batch.length - 1]?.id ?? "";
+      if (!after) break;
+    }
+
+    return guilds;
   }
 
   /** 获取频道详情。 */
@@ -133,6 +149,12 @@ export class GuildService {
   async deleteChannel(channelId: string): Promise<void> {
     const token = await this.token();
     await this.client.request(token, "DELETE", channelRoutes.info(channelId));
+  }
+
+  /** 获取子频道内的单条消息。 */
+  async getChannelMessage(channelId: string, messageId: string): Promise<Dict> {
+    const token = await this.token();
+    return this.client.request<Dict>(token, "GET", channelRoutes.message(channelId, messageId));
   }
 
   // ============ 成员 ============
@@ -185,19 +207,15 @@ export class GuildService {
   /** 频道全员禁言。 */
   async muteGuild(guildId: string, options: { seconds?: number; endTime?: number } = {}): Promise<void> {
     const token = await this.token();
-    await this.client.request(token, "PATCH", guildRoutes.mute(guildId), {
-      mute_seconds: options.seconds === undefined ? "" : String(options.seconds),
-      mute_end_timestamp: options.endTime === undefined ? "" : String(options.endTime),
+    await this.client.request(token, "PUT", guildRoutes.mute(guildId), {
+      mute_seconds: String(options.seconds ?? 0),
+      mute_end_timestamp: String(options.endTime ?? 0),
     });
   }
 
   /** 解除频道全员禁言。 */
   async unmuteGuild(guildId: string): Promise<void> {
-    const token = await this.token();
-    await this.client.request(token, "PATCH", guildRoutes.mute(guildId), {
-      mute_seconds: "0",
-      mute_end_timestamp: "0",
-    });
+    return this.muteGuild(guildId, { seconds: 0, endTime: 0 });
   }
 
   /** 批量禁言频道成员。 */
@@ -207,21 +225,30 @@ export class GuildService {
     options: { seconds?: number; endTime?: number } = {},
   ): Promise<void> {
     const token = await this.token();
-    await this.client.request(token, "PATCH", guildRoutes.muteMembers(guildId), {
+    await this.client.request(token, "PATCH", `${guildRoutes.members(guildId)}/mute`, {
       user_ids: userIds,
-      mute_seconds: options.seconds === undefined ? "" : String(options.seconds),
-      mute_end_timestamp: options.endTime === undefined ? "" : String(options.endTime),
+      mute_seconds: String(options.seconds ?? 0),
+      mute_end_timestamp: String(options.endTime ?? 0),
     });
   }
 
   /** 批量解除频道成员禁言。 */
   async unmuteMembers(guildId: string, userIds: string[]): Promise<void> {
-    const token = await this.token();
-    await this.client.request(token, "PATCH", guildRoutes.muteMembers(guildId), {
-      user_ids: userIds,
-      mute_seconds: "0",
-      mute_end_timestamp: "0",
-    });
+    return this.muteMembers(guildId, userIds, { seconds: 0, endTime: 0 });
+  }
+
+  /** 禁言单个频道成员。 */
+  async muteMember(
+    guildId: string,
+    userId: string,
+    options: { seconds?: number; endTime?: number } = {},
+  ): Promise<void> {
+    return this.muteMembers(guildId, [userId], options);
+  }
+
+  /** 解除单个频道成员禁言。 */
+  async unmuteMember(guildId: string, userId: string): Promise<void> {
+    return this.muteMembers(guildId, [userId], { seconds: 0, endTime: 0 });
   }
 
   // ============ 角色 ============
@@ -257,19 +284,23 @@ export class GuildService {
   /** 为成员添加角色。 */
   async addMemberRole(guildId: string, userId: string, roleId: string, channelId?: string): Promise<void> {
     const token = await this.token();
-    const path = channelId
-      ? `/channels/${channelId}/members/${userId}/roles/${roleId}`
-      : `/guilds/${guildId}/members/${userId}/roles/${roleId}`;
-    await this.client.request(token, "PUT", path);
+    await this.client.request(
+      token,
+      "PUT",
+      `/guilds/${guildId}/members/${userId}/roles/${roleId}`,
+      channelId ? { id: channelId } : {},
+    );
   }
 
   /** 移除成员角色。 */
   async removeMemberRole(guildId: string, userId: string, roleId: string, channelId?: string): Promise<void> {
     const token = await this.token();
-    const path = channelId
-      ? `/channels/${channelId}/members/${userId}/roles/${roleId}`
-      : `/guilds/${guildId}/members/${userId}/roles/${roleId}`;
-    await this.client.request(token, "DELETE", path);
+    await this.client.request(
+      token,
+      "DELETE",
+      `/guilds/${guildId}/members/${userId}/roles/${roleId}`,
+      channelId ? { data: { id: channelId } } : undefined,
+    );
   }
 
   // ============ 权限 ============
@@ -312,7 +343,8 @@ export class GuildService {
   /** 申请高级 API 权限。 */
   async applyAccess(guildId: string, channelId: string, api: ApiBaseInfo, desc = ""): Promise<void> {
     const token = await this.token();
-    await this.client.request(token, "POST", channelRoutes.info(channelId), {
+    await this.client.request(token, "POST", guildRoutes.applyAccess(guildId), {
+      channel_id: channelId,
       api_identify: api,
       desc: desc.slice(0, 70),
     });
@@ -400,7 +432,7 @@ export class GuildService {
     format: ThreadFormat = ThreadFormat.RICH_JSON,
   ): Promise<ThreadInfo> {
     const token = await this.token();
-    return this.client.request<ThreadInfo>(token, "PUT", channelRoutes.threads(channelId), {
+    return this.client.request<ThreadInfo>(token, "POST", channelRoutes.threads(channelId), {
       title,
       content,
       format: format as number,
