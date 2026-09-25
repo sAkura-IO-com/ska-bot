@@ -1,0 +1,411 @@
+# ska-bot
+
+> QQ 官方机器人 **Serverless SDK**（Webhook 模式）—— 无长驻进程、无状态、零运行时依赖，开箱即用于 Next.js / Vercel / 云函数。
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D18-brightgreen)](https://nodejs.org)
+
+参考并融合了以下两个 MIT 项目的设计与协议实现：
+
+- [tencent-connect/qqbot-nodejs](https://github.com/tencent-connect/qqbot-nodejs) —— 协议层客户端（HTTP / 消息 / 媒体 / 流式）
+- [zhinjs/qq-official-bot](https://github.com/zhinjs/qq-official-bot) —— 服务化架构与消息段模型
+
+## 设计目标
+
+| 目标 | 说明 |
+| --- | --- |
+| **Serverless 优先** | 只支持 Webhook 接入。不建立长连接、不启动定时器、不驻留进程。 |
+| **无状态** | 任意实例均可处理任意回调，可直接水平扩展；跨实例共享项（token、上传缓存）通过可插拔存储注入。 |
+| **零运行时依赖** | 仅使用 Node 内置模块与全局 `fetch` / `crypto`，无第三方依赖。 |
+| **能力完整** | 覆盖 QQ 开放平台对外全部能力：消息、媒体、频道、群聊、菜单、事件。 |
+| **类型完备** | 纯 TypeScript 编写，全部接口带声明文件。 |
+
+## 安装
+
+```bash
+npm install ska-bot
+# 或
+pnpm add ska-bot
+```
+
+要求 Node.js >= 18（依赖全局 `fetch` 与 `node:crypto` 的 Ed25519 支持）。
+
+## 快速开始（Next.js App Router）
+
+### 1. 创建 Bot 实例
+
+```ts
+// lib/bot.ts
+import { Bot, segment } from "ska-bot";
+
+export const bot = new Bot({
+  appid: process.env.QQ_BOT_APPID!,
+  secret: process.env.QQ_BOT_SECRET!,
+  markdownSupport: true,   // 若机器人有 markdown 权限
+  logger: "info",          // 或传入自定义 Logger
+});
+
+bot.on("message.private.friend", async (msg) => {
+  await bot.sendMessage({
+    scope: "c2c",
+    targetId: msg.sender.user_id,
+    message: segment.text(`echo: ${msg.plain_text}`),
+    source: { id: msg.id },        // 被动回复，关联到触发消息
+  });
+});
+
+bot.on("message.group.at", async (msg) => {
+  await bot.group(msg.group_id!).send([
+    segment.reply(msg.id),
+    segment.at(msg.sender.user_id),
+    segment.text(" 你好！"),
+  ]);
+});
+```
+
+### 2. 挂载 Webhook 路由
+
+```ts
+// app/api/qq/webhook/route.ts
+import { createNextRouteHandler } from "ska-bot/next";
+import { bot } from "@/lib/bot";
+
+export const runtime = "nodejs";        // 必须：依赖 node:crypto
+export const dynamic = "force-dynamic";
+
+export const POST = createNextRouteHandler(bot);
+```
+
+也可以自行处理原生 `Request`：
+
+```ts
+import { handleNextRequest } from "ska-bot/next";
+
+export async function POST(request: Request) {
+  return handleNextRequest(bot, request);
+}
+```
+
+### 3. 在 QQ 开放平台配置
+
+1. 进入 [QQ 开放平台](https://q.qq.com) → 开发设置 → 消息接收方式
+2. 选择 **HTTP 回调**，填写 `https://你的域名/api/qq/webhook`
+3. 平台会下发 `op:13` 校验请求，SDK 自动完成 Ed25519 签名应答
+4. 保存后即可收到事件推送
+
+## 其他部署形态
+
+```ts
+// 自建服务器 / 容器（内置 node:http 服务）
+import { createNodeServer } from "ska-bot/node";
+createNodeServer(bot, { port: 8080, path: "/api/qq/webhook" });
+
+// Express
+import { expressMiddleware } from "ska-bot/node";
+app.post("/api/qq/webhook", expressMiddleware(bot));
+
+// Koa
+import { koaMiddleware } from "ska-bot/node";
+router.post("/api/qq/webhook", koaMiddleware(bot));
+
+// 云函数（以阿里云 FC 为例）
+export const handler = async (req, resp) => {
+  const body = Buffer.from(req.body, req.isBase64Encoded ? "base64" : "utf-8");
+  const result = await bot.handleWebhook({ body, headers: req.headers });
+  resp.setStatusCode(result.status);
+  resp.setHeaders(result.headers);
+  resp.send(result.body);
+};
+```
+
+## 事件系统
+
+事件名采用 `场景.类型.子类型` 的层级结构，订阅父级事件名会同时收到所有细分事件。
+
+| 事件名 | 说明 |
+| --- | --- |
+| `message.private.friend` | 单聊消息（`C2C_MESSAGE_CREATE`） |
+| `message.private.direct` | 频道私信消息 |
+| `message.group` | 群聊全量消息 |
+| `message.group.at` | 群聊 @机器人 消息 |
+| `message.guild` | 频道 @机器人 消息 |
+| `message.audit.pass` / `.reject` | 消息审核通过 / 拒绝 |
+| `notice.friend.increase` / `.decrease` | 好友添加 / 删除 |
+| `notice.friend.receive_open` / `.receive_close` | 主动消息开关 |
+| `notice.group.increase` / `.decrease` | 机器人被拉入 / 移出群 |
+| `notice.group.member.increase` / `.decrease` | 群成员加入 / 退出 |
+| `notice.group.join_request` | 入群申请 |
+| `notice.group.receive_open` / `.receive_close` | 群主动消息开关 |
+| `notice.guild.increase` / `.update` / `.decrease` | 频道创建 / 更新 / 删除 |
+| `notice.channel.increase` / `.update` / `.decrease` | 子频道创建 / 更新 / 删除 |
+| `notice.channel.enter` / `.exit` | 音视频子频道进出 |
+| `notice.guild.member.increase` / `.update` / `.decrease` | 频道成员变更 |
+| `notice.reaction.add` / `.remove` | 消息表态 |
+| `notice.forum.*` | 论坛帖子 / 评论事件 |
+| `notice.action` | 按钮互动事件（含 `notice.friend.action` 等细分） |
+| `interaction` | 按钮互动的便捷回调（含 `ctx.reply()`） |
+| `raw_event` | 任何未被内置解析的网关事件 |
+
+```ts
+bot.on("message", (msg) => { /* 所有消息 */ });
+bot.on("message.group", (msg) => { /* 群聊全部消息（含 @ 与非 @） */ });
+bot.on("notice.group.member.increase", (event) => { /* 新成员入群 */ });
+bot.on("raw_event", (ctx) => {
+  console.log(ctx.eventType, ctx.data);
+});
+```
+
+## 消息发送
+
+### 消息段
+
+```ts
+import { segment, SegmentBuilder } from "ska-bot";
+
+segment.text("文本");
+segment.at("user_openid");          // 或 segment.at("all")
+segment.face(4);                     // 系统表情 0~348
+segment.image("https://example.com/a.png");   // 也支持本地路径 / base64 / Buffer
+segment.video("./clip.mp4");
+segment.audio(Buffer.from(audioBytes));
+segment.markdown("# 标题");           // 或 segment.markdown("模板ID", [{ key, values }])
+segment.reply("message_id");
+segment.ark(37, [{ key: "k", value: "v" }]);
+segment.embed("标题", "描述");         // 仅频道 / 频道私信
+segment.buttons([[{ id: "b1", label: "按钮", type: 2, data: "按钮" }]]);
+segment.link("channel_id");
+```
+
+链式写法：
+
+```ts
+new SegmentBuilder().reply(msg.id).at(msg.sender.user_id).text(" 你好").build();
+```
+
+### 发送方式
+
+```ts
+// 1) 实体链式调用
+await bot.group(groupOpenid).send([segment.text("hi")]);
+await bot.user(openid).send([segment.text("hi")]);
+await bot.channel(channelId).send([segment.text("hi")]);
+await bot.guild(guildId).createChannel({ name: "闲聊", type: 0 });
+
+// 2) 统一入口（支持引用、主动消息、is_wakeup 等）
+await bot.sendMessage({
+  scope: "group",
+  targetId: groupOpenid,
+  message: [segment.reply(msgId), segment.text("回复")],
+});
+
+// 3) 事件处理器内直接用消息对象
+bot.on("message.group.at", async (msg) => {
+  const api = (msg as any); // 通过 ctx 获取更佳，见「中间件」
+});
+```
+
+### 富媒体
+
+```ts
+// 自动路由：< 5MB 走单次上传，≥ 5MB 走分块上传
+await bot.user(openid).send([segment.image(Buffer.from(bytes))]);
+await bot.user(openid).send([segment.image("./big.png")]);
+
+// 手动上传
+const upload = await bot.upload({
+  scope: "c2c",
+  targetId: openid,
+  fileType: MediaFileType.IMAGE,
+  file: "./cat.png",
+  onProgress: (sent, total) => console.log(`${sent}/${total}`),
+});
+```
+
+### 流式消息（单聊）
+
+```ts
+const stream = bot.stream({ openid, msgId });
+
+for await (const chunk of llmStream) {
+  await stream.update(accumulated);   // replace 语义，传当前全文
+}
+await stream.complete();
+```
+
+### 其他
+
+```ts
+await bot.recallMessage("group", groupOpenid, messageId);
+await bot.sendTyping(openid, { msgId, durationSec: 30 });
+await bot.acknowledgeInteraction(interactionId, 0);
+await bot.refreshToken();
+```
+
+## 中间件
+
+Koa 洋葱模型；不调用 `next()` 即短路后续流程。
+
+```ts
+import {
+  errorHandler, messageFilter, contentSanitizer, mentionGate,
+  rateLimiter, concurrencyGuard, accessPolicy, quoteRef,
+  historyBuffer, envelopeFormatter, typingIndicator, slashCommand,
+} from "ska-bot";
+
+bot.use(errorHandler({ reply: "服务开小差了，请稍后再试~" }));
+bot.use(messageFilter({ skipSelfEcho: true, dedupWindowMs: 5000 }));
+bot.use(contentSanitizer({ stripBotMention: true }));
+bot.use(mentionGate({ requireMentionInGroup: true }));
+bot.use(rateLimiter({ perUser: { limit: 5, windowMs: 5000 } }));
+
+// 自定义中间件
+bot.use(async (ctx, next) => {
+  const start = Date.now();
+  await next();
+  ctx.log.info(`耗时 ${Date.now() - start}ms`);
+});
+
+// 指令
+bot.use(slashCommand({ prefix: "/" }));
+bot.on("message", async (ctx, msg) => {
+  const command = ctx.state.command as ParsedCommand | undefined;
+  if (command?.name === "echo") {
+    await ctx.state.api.sendText(command.args.join(" "));
+  }
+});
+```
+
+> Serverless 说明：内置中间件使用**实例级内存**保存状态（去重窗口、限流计数等）。
+> 同一实例内有效；若需跨实例严格限流，请自行实现并注入外部存储。
+
+## 服务层 API
+
+当内置方法不够用时，可直接调用服务层：
+
+```ts
+// 群聊
+await bot.groupService.getInfo(groupOpenid);
+await bot.groupService.getMembers(groupOpenid);
+await bot.groupService.removeMembers(groupOpenid, { member_openids: ["u1"] });
+await bot.groupService.blockMembers(groupOpenid, ["u1"]);
+await bot.groupService.getJoinRequests(groupOpenid);
+await bot.groupService.approveJoinRequest(groupOpenid, memberOpenid, { op: "approve" });
+await bot.groupService.muteMember(groupOpenid, memberOpenid, "1750000000");
+
+// 频道
+await bot.guildService.getList();
+await bot.guildService.getMembers(guildId);
+await bot.guildService.muteMember(guildId, userId, { seconds: 600 });
+await bot.guildService.getRoles(guildId);
+await bot.guildService.updateRolePermission(channelId, roleId, { add: "1" });
+await bot.guildService.setAnnounce(guildId, channelId, messageId);
+await bot.guildService.pinMessage(channelId, messageId);
+await bot.guildService.createSchedule(channelId, schedule);
+await bot.guildService.publishThread(channelId, "标题", "内容");
+await bot.guildService.addReaction(channelId, messageId, "4");
+
+// 菜单与指令面板
+import { menu, panel } from "ska-bot";
+await bot.menuPanelService.updateCustomMenu(
+  menu.build(menu.sendMessage("菜单", "/help"), menu.link("官网", "https://example.com")),
+);
+await bot.menuPanelService.createCommandPanel({
+  scope: "group",
+  panel: panel.build([panel.command("签到"), panel.link("帮助", "https://example.com")]),
+  target_type: "specific",
+  group_openids: [groupOpenid],
+});
+
+// 机器人自身
+await bot.botService.getSelfInfo();
+await bot.botService.generateUrlLink({ callback_data: "abc" });
+```
+
+## Serverless 最佳实践
+
+### 跨实例共享 token
+
+默认 token 缓存在实例内存中。冷启动频繁时可注入外部存储（如 Upstash Redis）：
+
+```ts
+import { Redis } from "@upstash/redis";
+import { Bot } from "ska-bot";
+import type { TokenStore } from "ska-bot";
+
+const redis = Redis.fromEnv();
+
+const tokenStore: TokenStore = {
+  async get(key) {
+    return (await redis.get<string>(key)) ?? null;
+  },
+  async set(key, value, ttlSeconds) {
+    await redis.set(key, value, { ex: ttlSeconds });
+  },
+};
+
+export const bot = new Bot({
+  appid: process.env.QQ_BOT_APPID!,
+  secret: process.env.QQ_BOT_SECRET!,
+  tokenStore,
+});
+```
+
+### 及时 ACK
+
+`handleWebhook` 内部会先完成验签与解析，再执行业务逻辑后返回 ACK。
+若业务处理较慢（如调用大模型），建议在处理器内**不要阻塞过久**，
+必要时把耗时任务交给队列，避免平台超时重推：
+
+```ts
+bot.on("message.group.at", async (msg) => {
+  await queue.push({ type: "reply", msgId: msg.id, text: msg.plain_text });
+});
+```
+
+### 环境变量
+
+```
+QQ_BOT_APPID=你的AppID
+QQ_BOT_SECRET=你的AppSecret
+```
+
+## 项目结构
+
+```
+src/
+├── bot.ts                  # Bot 门面（核心入口）
+├── index.ts                # 包导出
+├── next.ts                 # Next.js App Router 适配
+├── node.ts                 # node:http / Express / Koa 适配
+├── constants.ts            # 协议常量（opcode / intent / 事件名 / 枚举）
+├── types.ts                # 协议类型
+├── streaming.ts            # 单聊流式消息会话
+├── errors.ts / logger.ts   # 错误与日志
+├── webhook/                # 验签、处理器、能力契约
+├── core/                   # HTTP 客户端、token、重试、路由
+├── message/                # 消息段、构建器、解析器
+├── events/                 # 事件注册表与类型
+├── middleware/             # 中间件管线与内置中间件
+├── services/               # 消息/媒体/群聊/频道/菜单/机器人 服务
+├── entities/               # 群/用户/子频道/频道/私信 实体
+├── storage/                # 可插拔 KV
+└── utils/                  # 通用工具
+```
+
+## 与参考项目的关系
+
+- **协议正确性**：Ed25519 签名规则、`msg_seq` 生成、分块上传四步流程、
+  流式消息 `index`/`stream_msg_id` 语义，均对照 `qqbot-nodejs` 实现。
+- **上层模型**：消息段 `{ type, data }`、`segment` 工厂、`Sendable` 类型、
+  事件注册表与层级事件名，均对照 `qq-official-bot` 设计。
+- **差异化**：本项目**只保留 Webhook**，移除 WebSocket 与长驻进程相关逻辑，
+  并针对无状态运行做了取舍（显式外部存储、单次调用内完成分块上传）。
+
+## 许可
+
+MIT
+
+## 参考项目许可
+
+- tencent-connect/qqbot-nodejs —— MIT
+- zhinjs/qq-official-bot —— MIT

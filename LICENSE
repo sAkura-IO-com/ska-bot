@@ -19,3 +19,17 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+本项目参考并借鉴了以下 MIT 许可项目的设计与实现：
+
+1. tencent-connect/qqbot-nodejs
+   https://github.com/tencent-connect/qqbot-nodejs
+   Copyright (c) Tencent
+   MIT License
+
+2. zhinjs/qq-official-bot
+   https://github.com/zhinjs/qq-official-bot
+   Copyright (c) 凉菜
+   MIT License
