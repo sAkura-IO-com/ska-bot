@@ -44,6 +44,21 @@ export interface WebhookHandlerOptions {
   skipVerify?: boolean;
   /** 回调地址校验通过时触发。 */
   onValidation?: () => void;
+  /**
+   * 可选：运行时提供的后台任务续命能力。
+   *
+   * **不传（默认）**：先 await 完成事件处理，再返回 ACK。
+   * 这是 Serverless 下最可靠的模式 —— Vercel / Lambda 会在响应返回后
+   * 冻结函数，未 await 的异步工作会直接丢失。
+   *
+   * **传入**：立即返回 ACK，事件处理交给 `waitUntil` 保活。
+   * 适合处理耗时较长（如大模型推理）的场景，避免平台等待超时后重推事件。
+   *
+   * 典型来源：
+   * - `import { waitUntil } from "@vercel/functions"`
+   * - `import { after } from "next/server"` → `(task) => after(() => task)`
+   */
+  waitUntil?: (task: Promise<unknown>) => void;
 }
 
 /** 读取请求头（兼容数组形式）。 */
@@ -78,6 +93,7 @@ export class WebhookHandler {
   private readonly secret: string;
   private readonly skipVerify: boolean;
   private readonly onValidation?: () => void;
+  private waitUntil?: (task: Promise<unknown>) => void;
   private readonly callbacks: WebhookHandlerCallbacks;
   private readonly logger?: Logger;
 
@@ -85,15 +101,26 @@ export class WebhookHandler {
     this.secret = options.secret;
     this.skipVerify = options.skipVerify === true;
     this.onValidation = options.onValidation;
+    this.waitUntil = options.waitUntil;
     this.callbacks = callbacks;
     this.logger = callbacks.logger;
+  }
+
+  /** 运行时注入 / 替换后台任务续命能力（见 {@link WebhookHandlerOptions.waitUntil}）。 */
+  setWaitUntil(fn: (task: Promise<unknown>) => void): void {
+    this.waitUntil = fn;
   }
 
   /**
    * 处理一次回调请求。
    *
-   * 事件分发是「先 ACK、后处理」：返回响应前不会等待业务逻辑完成，
-   * 避免平台因超时重推事件。Serverless 场景下请在回调里自行 await。
+   * ACK 时机由 `waitUntil` 决定：
+   *   - **未提供**（默认）：`await` 事件处理完成后再返回 ACK。
+   *     逻辑简单、无丢失风险，适合快速响应的业务。
+   *   - **已提供**：立即返回 ACK，事件处理交给 `waitUntil` 保活。
+   *     适合慢业务（大模型推理等），避免平台等待超时后重推事件。
+   *
+   * 无论哪种模式，处理过程中的异常都会被捕获并记录，不影响 ACK 返回。
    */
   async handle(request: WebhookRequest): Promise<WebhookResponse> {
     const rawBody = typeof request.body === "string" ? request.body : request.body.toString("utf-8");
@@ -134,7 +161,14 @@ export class WebhookHandler {
     }
 
     if (packet.op === OpCode.DISPATCH) {
-      await this.dispatch(packet);
+      const task = this.dispatch(packet);
+      if (this.waitUntil) {
+        // 立即 ACK：处理过程交给运行时保活
+        this.waitUntil(task);
+      } else {
+        // 默认：先处理完再 ACK，保证 Serverless 下不被冻结丢弃
+        await task;
+      }
     } else {
       this.logger?.debug?.(`[ska-bot:webhook] 忽略未知 opcode: ${packet.op}`);
     }

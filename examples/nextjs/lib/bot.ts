@@ -18,7 +18,20 @@ export const bot = new Bot({
   // 机器人具备 markdown 权限时开启
   markdownSupport: process.env.QQ_BOT_MARKDOWN === "1",
   logger: process.env.QQ_BOT_DEBUG === "1" ? "debug" : "info",
+
+  // 多副本部署时注入外部 token 缓存（可选），避免每次冷启动都换取 token：
+  //
+  // tokenStore: {
+  //   async get(key) { return (await redis.get<string>(key)) ?? null; },
+  //   async set(key, value, ttl) { await redis.set(key, value, { ex: ttl }); },
+  // },
 });
+
+// 多副本部署时注入外部 KV（可选），让去重 / 限流跨实例生效：
+//
+// const store: KVStore = { get, set, delete };
+// bot.use(messageFilter({ store, skipSelfEcho: true, dedupWindowMs: 5000 }));
+// bot.use(rateLimiter({ store, perUser: { limit: 5, windowMs: 5000 } }));
 
 // ── 中间件（顺序即执行顺序）──
 // 注意：mentionGate 必须早于 contentSanitizer，

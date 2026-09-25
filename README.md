@@ -251,6 +251,38 @@ await bot.acknowledgeInteraction(interactionId, 0);
 await bot.refreshToken();
 ```
 
+### 一条消息回多条
+
+平台允许对同一条入站消息发送最多 **5 条**被动回复，但要求每条使用
+互不相同的 `msg_seq`。SDK 内部生成的 `msg_seq` 已在同一 `msg_id` 维度上递增，
+连续发送多条不会撞号：
+
+```ts
+bot.on("message.group.at", async (msg) => {
+  const group = bot.group(msg.group_id!);
+  // 逐条发送，SDK 自动分配不重复的 msg_seq
+  await group.send([segment.reply(msg.id), segment.text("第一条")]);
+  await group.send([segment.reply(msg.id), segment.text("第二条")]);
+  await group.send([segment.reply(msg.id), segment.text("第三条")]);
+});
+```
+
+如需自行分配（例如并发发送），可用 `allocateMsgSeq` 预留一段连续序号：
+
+```ts
+import { allocateMsgSeq } from "ska-bot";
+
+const seqs = allocateMsgSeq(msg.id, 3);   // [a, a+1, a+2]，互不相同
+for (const [index, seq] of seqs.entries()) {
+  await bot.messageApi.sendRaw("group", groupOpenid, {
+    msg_id: msg.id,
+    msg_seq: seq,
+    content: `第 ${index + 1} 条`,
+    msg_type: 0,
+  });
+}
+```
+
 ## 中间件
 
 Koa 洋葱模型；不调用 `next()` 即短路后续流程。
@@ -366,17 +398,83 @@ export const bot = new Bot({
 });
 ```
 
-### 及时 ACK
+### ACK 时机与后台任务
 
-`handleWebhook` 内部会先完成验签与解析，再执行业务逻辑后返回 ACK。
-若业务处理较慢（如调用大模型），建议在处理器内**不要阻塞过久**，
-必要时把耗时任务交给队列，避免平台超时重推：
+平台要求回调尽快返回 ACK。SDK 提供两种模式，由是否注入 `waitUntil` 决定：
+
+| 模式 | 行为 | 适用场景 |
+| --- | --- | --- |
+| **默认**（不注入） | `await` 业务处理完成后再返回 ACK | 业务轻快（< 平台超时）。**Serverless 下最安全**：Vercel / Lambda 会在响应返回后冻结函数，未 await 的异步工作会丢失。 |
+| **注入 `waitUntil`** | 立即返回 ACK，业务交给运行时保活 | 慢业务（大模型推理、多段补发消息、写日志落库），避免平台等待超时后重推事件。 |
 
 ```ts
-bot.on("message.group.at", async (msg) => {
-  await queue.push({ type: "reply", msgId: msg.id, text: msg.plain_text });
-});
+// app/api/qq/webhook/route.ts
+import { waitUntil } from "@vercel/functions";
+import { createNextRouteHandler } from "ska-bot/next";
+import { bot } from "@/lib/bot";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+// 方案 A：注入 waitUntil —— 先 ACK，慢业务在后台继续
+export const POST = createNextRouteHandler(bot, { waitUntil });
 ```
+
+```ts
+// 方案 B：不注入 —— 等业务完成再 ACK（默认，最稳妥）
+export const POST = createNextRouteHandler(bot);
+```
+
+Next.js 原生方案（`next/server` 的 `after`）：
+
+```ts
+import { after } from "next/server";
+bot.setWaitUntil((task) => after(() => task));
+```
+
+> **如何选择**：如果处理逻辑能在平台超时前完成，用默认模式；
+> 如果会调用大模型等慢操作，用 `waitUntil` 模式，否则平台会因超时而重推事件
+> （表现为同一条消息被处理多次）。
+
+### 跨实例共享状态
+
+以下两处状态默认保存在**实例内存**中，Serverless 多副本下为近似值。
+注入 `KVStore` 即可跨实例共享：
+
+```ts
+import { Redis } from "@upstash/redis";
+import { Bot, rateLimiter, messageFilter } from "ska-bot";
+import type { KVStore } from "ska-bot";
+
+const redis = Redis.fromEnv();
+
+const store: KVStore = {
+  async get(key) {
+    return (await redis.get<string>(key)) ?? null;
+  },
+  async set(key, value, ttlSeconds) {
+    await redis.set(key, value, { ex: ttlSeconds });
+  },
+  async delete(key) {
+    await redis.del(key);
+  },
+};
+
+export const bot = new Bot({
+  appid: process.env.QQ_BOT_APPID!,
+  secret: process.env.QQ_BOT_SECRET!,
+});
+
+// 去重：注入后平台重推的同一条消息在任何实例上都能被识别
+bot.use(messageFilter({ store, dedupWindowMs: 5000 }));
+
+// 限流：注入后计数跨实例累计
+bot.use(rateLimiter({ store, perUser: { limit: 5, windowMs: 5000 } }));
+```
+
+> token 缓存同样支持外部存储，见下方 `tokenStore`。
+>
+> 存储故障不会阻断消息处理：SDK 会自动降级为内存实现并记录告警。
 
 ### 环境变量
 

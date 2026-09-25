@@ -27,6 +27,7 @@
 import type { Middleware, MiddlewareContext } from "./types.js";
 import type { MessageElem } from "../message/elements.js";
 import type { Dict } from "../utils/object.js";
+import type { KVStore } from "../storage/kv-store.js";
 import { formatErrorMessage } from "../utils/format.js";
 import { collapseWhitespace } from "../utils/object.js";
 import { extractPlainText } from "../message/parser.js";
@@ -76,6 +77,14 @@ export interface MessageFilterOptions {
   dedupWindowMs?: number;
   /** 过滤空消息（无文本且无附件），默认 true。 */
   skipEmpty?: boolean;
+  /**
+   * 外部存储：注入后去重窗口跨实例共享，多副本部署下依然有效。
+   *
+   * 不注入时使用实例内存，仅单实例内有效（Serverless 多副本下为近似去重）。
+   */
+  store?: KVStore;
+  /** 外部存储的键前缀，避免与其他数据冲突。 */
+  keyPrefix?: string;
   /** 额外过滤条件。 */
   filter?: (ctx: MiddlewareContext) => boolean;
 }
@@ -85,7 +94,21 @@ export function messageFilter(options: MessageFilterOptions = {}): Middleware {
   const skipSelfEcho = options.skipSelfEcho !== false;
   const windowMs = options.dedupWindowMs ?? 5000;
   const skipEmpty = options.skipEmpty !== false;
+  const store = options.store;
+  const prefix = options.keyPrefix ?? "ska-bot:dedup:";
   const seen = new Map<string, number>();
+
+  /** 内存去重（同步，兜底路径）。 */
+  const checkMemory = (id: string): boolean => {
+    const now = Date.now();
+    for (const [key, timestamp] of seen) {
+      if (now - timestamp > windowMs) seen.delete(key);
+    }
+    const previous = seen.get(id);
+    if (previous !== undefined && now - previous <= windowMs) return false;
+    seen.set(id, now);
+    return true;
+  };
 
   return async (ctx, next) => {
     const message = ctx.message;
@@ -105,17 +128,30 @@ export function messageFilter(options: MessageFilterOptions = {}): Middleware {
     }
 
     if (windowMs > 0 && message.id) {
-      const now = Date.now();
-      // 清理过期键
-      for (const [key, timestamp] of seen) {
-        if (now - timestamp > windowMs) seen.delete(key);
-      }
-      const previous = seen.get(message.id);
-      if (previous !== undefined && now - previous <= windowMs) {
+      if (store) {
+        // 外部存储：多实例共享去重窗口
+        const key = `${prefix}${message.id}`;
+        try {
+          const existing = await store.get(key);
+          if (existing !== null) {
+            ctx.stop("duplicate-message");
+            return;
+          }
+          await store.set(key, "1", Math.ceil(windowMs / 1000));
+        } catch (error) {
+          // 存储故障不应阻断消息处理，降级到内存去重
+          ctx.log.warn?.(
+            `[messageFilter] 外部去重存储异常，降级为内存去重: ${formatErrorMessage(error)}`,
+          );
+          if (!checkMemory(message.id)) {
+            ctx.stop("duplicate-message");
+            return;
+          }
+        }
+      } else if (!checkMemory(message.id)) {
         ctx.stop("duplicate-message");
         return;
       }
-      seen.set(message.id, now);
     }
 
     if (options.filter && !options.filter(ctx)) {
@@ -190,13 +226,25 @@ export interface RateLimiterOptions {
   global?: { limit: number; windowMs: number };
   /** 超限时的提示，默认不提示。 */
   notice?: string;
+  /**
+   * 外部存储：注入后限流计数跨实例共享，多副本部署下依然有效。
+   *
+   * 不注入时使用实例内存，仅单实例内有效（Serverless 多副本下为近似限流）。
+   * 注意：外部存储路径使用「固定窗口」计数（内存路径为滑动窗口），
+   * 精度略低但足以防止滥用。
+   */
+  store?: KVStore;
+  /** 外部存储的键前缀。 */
+  keyPrefix?: string;
 }
 
-/** 三级滑动窗口限流（用户 / 会话 / 全局）。 */
+/** 三级限流（用户 / 会话 / 全局）。 */
 export function rateLimiter(options: RateLimiterOptions = {}): Middleware {
   const perUser = options.perUser ?? { limit: 5, windowMs: 5000 };
   const perScope = options.perScope ?? { limit: 30, windowMs: 10_000 };
   const global = options.global ?? { limit: 200, windowMs: 10_000 };
+  const store = options.store;
+  const prefix = options.keyPrefix ?? "ska-bot:ratelimit:";
 
   const userHits = new Map<string, number[]>();
   const scopeHits = new Map<string, number[]>();
@@ -214,12 +262,45 @@ export function rateLimiter(options: RateLimiterOptions = {}): Middleware {
     return true;
   };
 
-  return async (ctx, next) => {
-    const now = Date.now();
-    while (globalHits.length > 0 && now - globalHits[0] > global.windowMs) globalHits.shift();
+  /** 外部存储的固定窗口计数；返回 false 表示超限。 */
+  const checkStore = async (
+    key: string,
+    config: { limit: number; windowMs: number },
+  ): Promise<boolean> => {
+    const bucketKey = `${prefix}${key}:${Math.floor(Date.now() / config.windowMs)}`;
+    const current = Number((await store!.get(bucketKey)) ?? "0") || 0;
+    if (current >= config.limit) return false;
+    await store!.set(bucketKey, String(current + 1), Math.ceil(config.windowMs / 1000) + 1);
+    return true;
+  };
 
+  return async (ctx, next) => {
     const userKey = ctx.message.sender.user_id;
     const scopeKey = ctx.message.group_id ?? ctx.message.channel_id ?? ctx.message.user_openid ?? "unknown";
+
+    if (store) {
+      try {
+        const allowed =
+          (await checkStore(`u:${userKey}`, perUser)) &&
+          (await checkStore(`s:${scopeKey}`, perScope)) &&
+          (await checkStore("g:all", global));
+        if (!allowed) {
+          ctx.log.debug?.("[rateLimiter] 触发限流（外部存储）");
+          if (options.notice) ctx.shortCircuitReply = options.notice;
+          ctx.stop("rate-limited");
+          return;
+        }
+        await next();
+        return;
+      } catch (error) {
+        ctx.log.warn?.(
+          `[rateLimiter] 外部存储异常，降级为内存限流: ${formatErrorMessage(error)}`,
+        );
+      }
+    }
+
+    const now = Date.now();
+    while (globalHits.length > 0 && now - globalHits[0] > global.windowMs) globalHits.shift();
 
     if (
       !check(userHits, userKey, perUser) ||

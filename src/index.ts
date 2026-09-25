@@ -252,7 +252,14 @@ export type { StreamSessionOptions } from "./streaming.js";
 export { UploadCache } from "./utils/upload-cache.js";
 
 // ============ 工具 ============
-export { formatErrorMessage, formatFileSize, getNextMsgSeq, sleep, compact } from "./utils/format.js";
+export {
+  formatErrorMessage,
+  formatFileSize,
+  getNextMsgSeq,
+  allocateMsgSeq,
+  sleep,
+  compact,
+} from "./utils/format.js";
 export {
   getMaxUploadSize,
   getFileTypeName,

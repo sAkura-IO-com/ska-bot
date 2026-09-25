@@ -127,6 +127,8 @@ export class Bot implements WebhookCapable {
   private readonly middlewares: Middleware[] = [];
   private readonly listeners = new Map<string, Set<Handler>>();
   private selfId: string | null = null;
+  /** 运行时注入的后台任务续命能力（见 `setWaitUntil`）。 */
+  private waitUntil?: (task: Promise<unknown>) => void;
 
   constructor(config: BotConfig) {
     if (!config.appid) throw new Error("Bot: 缺少 appid");
@@ -215,6 +217,38 @@ export class Bot implements WebhookCapable {
   }
 
   // ============ Webhook 接入 ============
+
+  /**
+   * 注入运行时的后台任务续命能力。
+   *
+   * 默认情况下 `handleWebhook` 会**等待事件处理完成后再返回 ACK**，
+   * 这是 Serverless 下不会丢任务的做法（Vercel / Lambda 在响应返回后冻结函数）。
+   *
+   * 若业务较慢（大模型推理、多段补发消息、写日志落库），可注入 `waitUntil`
+   * 改为「先 ACK、后台继续处理」，避免平台等待超时后重推事件。
+   *
+   * ```ts
+   * // app/api/qq/webhook/route.ts
+   * import { waitUntil } from "@vercel/functions";
+   * import { createNextRouteHandler } from "ska-bot/next";
+   *
+   * export const POST = createNextRouteHandler(bot, { waitUntil });
+   * // 等价于：
+   * // bot.setWaitUntil(waitUntil);
+   * // export const POST = createNextRouteHandler(bot);
+   * ```
+   *
+   * `next/server` 的 `after` 同样适配：
+   * ```ts
+   * import { after } from "next/server";
+   * bot.setWaitUntil((task) => after(() => task));
+   * ```
+   */
+  setWaitUntil(fn: (task: Promise<unknown>) => void): this {
+    this.waitUntil = fn;
+    this.handler.setWaitUntil(fn);
+    return this;
+  }
 
   /** 处理一次 Webhook 请求（Next.js / Express / Koa / node 适配器统一入口）。 */
   async handleWebhook(request: WebhookRequest): Promise<WebhookResponse> {
