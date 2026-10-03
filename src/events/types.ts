@@ -47,6 +47,9 @@ export interface Mention {
   user_openid?: string;
   member_openid?: string;
   bot?: boolean;
+  /** 被 @ 的是机器人自己。全量消息模式下发，官方文档未记载。 */
+  is_you?: boolean;
+  scope?: string;
 }
 
 /** 消息事件负载（频道 / 群聊 / 单聊通用）。 */
@@ -88,14 +91,20 @@ export interface MessageEvent extends EventBase {
   message: MessageElem[];
   /** 原始文本。 */
   raw_message: string;
-  /** 纯文本（剔除富元素）。 */
+  /** 纯文本（剔除富元素，且不含对机器人自己的 @）。 */
   plain_text: string;
+  /** 本条消息是否 @ 了机器人自己。艾特模式恒为 true。 */
+  mentioned_me?: boolean;
+  /** 消息中的 @ 列表（平台下发时才有）。 */
+  mentions?: Mention[];
   /** 作者信息。 */
   sender: {
     user_id: string;
     user_name: string;
     /** 群 / 单聊场景的 openid。 */
     openid?: string;
+    /** 作者是否为机器人（含其它机器人）。 */
+    bot?: boolean;
   };
   /** 会话 ID：群 openid / 用户 openid / 子频道 ID。 */
   group_id?: string;

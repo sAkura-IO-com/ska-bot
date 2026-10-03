@@ -90,9 +90,14 @@ export function parseMessageEvent(
   const isGroup = scene === "group";
   const isPrivate = scene === "private";
 
+  // 艾特模式的 mentions 不含机器人自身（官方明确），只有全量模式才靠 is_you 标记
+  const mentionedMe = isGroup
+    ? rawEvent === GatewayEvent.GROUP_AT_MESSAGE_CREATE || isSelfMentioned(raw)
+    : undefined;
+
   const event: MessageEvent = {
     post_type: "message",
-    sub_type: scene === "group" ? (rawEvent === GatewayEvent.GROUP_AT_MESSAGE_CREATE ? "at" : "normal") : scene,
+    sub_type: isGroup ? (mentionedMe ? "at" : "normal") : scene,
     raw_event: rawEvent,
     message_type: scene,
     id: messageId,
@@ -100,10 +105,12 @@ export function parseMessageEvent(
     message: parsed.elements,
     raw_message: asString(raw.content),
     plain_text: parsed.plainText,
+    mentioned_me: mentionedMe,
     sender: {
       user_id: userId,
       user_name: userName,
       openid: isGroup || isPrivate ? userId : undefined,
+      bot: author.bot,
     },
     group_id: isGroup ? asString(raw.group_openid ?? raw.group_id) : undefined,
     user_openid: isPrivate || isGroup ? userId : undefined,
@@ -122,6 +129,10 @@ export function parseMessageEvent(
 
   if (raw.attachments && raw.attachments.length > 0) {
     event.attachments = raw.attachments;
+  }
+
+  if (raw.mentions && raw.mentions.length > 0) {
+    event.mentions = raw.mentions;
   }
 
   return event;
@@ -362,6 +373,17 @@ function interactionName(payload: Dict): keyof EventMap {
   }
 }
 
+/** 消息里是否 @ 了机器人自己（全量消息模式下平台用 is_you 标记，官方文档未记载）。 */
+function isSelfMentioned(payload: Dict): boolean {
+  const mentions = payload.mentions;
+  return Array.isArray(mentions) && mentions.some((m) => (m as Dict | undefined)?.is_you === true);
+}
+
+/** 群消息事件名：被 @ 的并入 `message.group.at`，两种投递模式下行为一致。 */
+function groupMessageName(payload: Dict): keyof EventMap {
+  return isSelfMentioned(payload) ? "message.group.at" : "message.group";
+}
+
 /** 一张表：网关事件名 → 内部事件名 → 解析函数。 */
 export const EVENT_REGISTRY: readonly EventRegistration[] = [
   // ── 消息 ──
@@ -394,6 +416,7 @@ export const EVENT_REGISTRY: readonly EventRegistration[] = [
     gateway: GatewayEvent.GROUP_MESSAGE_CREATE,
     name: "message.group",
     parser: (payload, rawEvent) => parseMessageEvent(payload, rawEvent, "group"),
+    resolve: groupMessageName,
   },
 
   // ── 审核 ──
@@ -674,7 +697,12 @@ export function parseEvent(
     if (!names.includes(alias)) names.push(alias);
   }
 
-  return { names, event };
+  // 祖先事件名由 emit 逐级冒泡覆盖，留着会让父级监听器被触发多次
+  const fired = names.filter(
+    (name) => !names.some((other) => other !== name && other.startsWith(`${name}.`)),
+  );
+
+  return { names: fired, event };
 }
 
 /** 判断是否为消息事件。 */

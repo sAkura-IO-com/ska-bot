@@ -126,6 +126,109 @@ describe("消息事件解析", () => {
   });
 });
 
+describe("全量消息模式", () => {
+  const BOT_OPENID = "844071DD4C60EE47FF7DF938F3675D81";
+
+  const fullModeAt = (overrides: Record<string, unknown> = {}) => ({
+    id: "m-full-at",
+    content: `<@${BOT_OPENID}> 我艾特你一下。`,
+    group_openid: "g1",
+    timestamp: "2026-10-04T01:02:40+08:00",
+    message_type: 0,
+    author: { id: "u1", username: "ska", bot: false, member_openid: "u1", member_role: "owner" },
+    mentions: [
+      {
+        id: BOT_OPENID,
+        username: "本地测试bot",
+        bot: true,
+        member_openid: BOT_OPENID,
+        scope: "single",
+        is_you: true,
+        member_role: "member",
+      },
+    ],
+    ...overrides,
+  });
+
+  it("被 @ 的消息并入 message.group.at 且剥离自 @", () => {
+    const parsed = parseEvent("GROUP_MESSAGE_CREATE", fullModeAt())!;
+    expect(parsed.names).toEqual(["message.group.at"]);
+
+    const event = parsed.event as MessageEvent;
+    expect(event.sub_type).toBe("at");
+    expect(event.mentioned_me).toBe(true);
+    expect(event.plain_text).toBe("我艾特你一下。");
+    expect(event.message.some((elem) => elem.type === "at")).toBe(false);
+    expect(event.sender.bot).toBe(false);
+    expect(event.raw_event).toBe("GROUP_MESSAGE_CREATE");
+    expect(event.group_id).toBe("g1");
+    expect(event.mentions).toHaveLength(1);
+  });
+
+  it("普通消息保持 message.group 与 normal", () => {
+    const parsed = parseEvent(
+      "GROUP_MESSAGE_CREATE",
+      fullModeAt({ id: "m-full-normal", content: "随便聊聊", mentions: [] }),
+    )!;
+    expect(parsed.names).toEqual(["message.group"]);
+
+    const event = parsed.event as MessageEvent;
+    expect(event.sub_type).toBe("normal");
+    expect(event.mentioned_me).toBe(false);
+    expect(event.plain_text).toBe("随便聊聊");
+    expect(event.mentions).toBeUndefined();
+  });
+
+  it("艾特模式：mentions 不含自己，仍按原始事件名判为 at", () => {
+    const parsed = parseEvent("GROUP_AT_MESSAGE_CREATE", {
+      id: "m-legacy",
+      content: " 你好。",
+      group_openid: "g1",
+      timestamp: "1750000000",
+      author: { member_openid: "u1", username: "小明" },
+      mentions: [],
+    })!;
+    expect(parsed.names).toEqual(["message.group.at"]);
+
+    const event = parsed.event as MessageEvent;
+    expect(event.sub_type).toBe("at");
+    expect(event.mentioned_me).toBe(true);
+    expect(event.plain_text).toBe("你好。");
+  });
+
+  it("混合 @ 时只剥自己、保留他人", () => {
+    const parsed = parseEvent(
+      "GROUP_MESSAGE_CREATE",
+      fullModeAt({
+        content: `<@${BOT_OPENID}> <@OTHER_OPENID> 看看这个`,
+        mentions: [
+          { id: BOT_OPENID, username: "本地测试bot", is_you: true },
+          { id: "OTHER_OPENID", username: "大叔" },
+        ],
+      }),
+    )!;
+
+    const event = parsed.event as MessageEvent;
+    expect(event.plain_text).toContain("@大叔");
+    expect(event.plain_text).not.toContain("本地测试bot");
+    const ats = event.message.filter((elem) => elem.type === "at");
+    expect(ats).toHaveLength(1);
+    expect((ats[0].data as { user_id: string }).user_id).toBe("OTHER_OPENID");
+  });
+
+  it("只有 bot 标记没有 is_you 时按普通消息处理", () => {
+    const parsed = parseEvent(
+      "GROUP_MESSAGE_CREATE",
+      fullModeAt({
+        content: `<@${BOT_OPENID}> hi`,
+        mentions: [{ id: BOT_OPENID, username: "别的机器人", bot: true }],
+      }),
+    )!;
+    expect(parsed.names).toEqual(["message.group"]);
+    expect((parsed.event as MessageEvent).sub_type).toBe("normal");
+  });
+});
+
 describe("互动事件解析", () => {
   const payload = {
     id: "i1",

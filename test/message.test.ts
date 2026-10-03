@@ -213,6 +213,34 @@ describe("parseMessage", () => {
     expect(at.data.user_id).toBe("all");
   });
 
+  it("剥离对机器人自己的 @（is_you）并吃掉残留空格", () => {
+    const result = parseMessage({
+      content: "<@HEXOPENID> 我艾特你一下。",
+      mentions: [{ id: "HEXOPENID", username: "本地测试bot", is_you: true }],
+    });
+    expect(result.elements.some((e) => e.type === "at")).toBe(false);
+    expect(result.plainText).toBe("我艾特你一下。");
+  });
+
+  it("只 @ 机器人不带文字时纯文本为空", () => {
+    const result = parseMessage({
+      content: "<@HEXOPENID> ",
+      mentions: [{ id: "HEXOPENID", username: "本地测试bot", is_you: true }],
+    });
+    expect(result.plainText).toBe("");
+  });
+
+  it("mention 匹配兼容 member_openid / user_openid", () => {
+    const result = parseMessage({
+      content: "<@HEXOPENID> 你好",
+      mentions: [{ member_openid: "HEXOPENID", username: "小明" }],
+    });
+    const at = result.elements.find((e) => e.type === "at") as
+      | { data: { user_id: string; user_name?: string } }
+      | undefined;
+    expect(at?.data.user_name).toBe("小明");
+  });
+
   it("解析引用消息", () => {
     const result = parseMessage({
       content: "回复内容",

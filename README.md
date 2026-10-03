@@ -126,8 +126,8 @@ export const handler = async (req, resp) => {
 | --- | --- |
 | `message.private.friend` | 单聊消息（`C2C_MESSAGE_CREATE`） |
 | `message.private.direct` | 频道私信消息 |
-| `message.group` | 群聊全量消息 |
-| `message.group.at` | 群聊 @机器人 消息 |
+| `message.group` | 群聊消息（艾特模式：仅 @ 消息；全量模式：群内每条消息） |
+| `message.group.at` | 群聊 @机器人 消息（**两种投递模式统一派发**） |
 | `message.guild` | 频道 @机器人 消息 |
 | `message.audit.pass` / `.reject` | 消息审核通过 / 拒绝 |
 | `notice.friend.increase` / `.decrease` | 好友添加 / 删除 |
@@ -154,6 +154,28 @@ bot.on("raw_event", (ctx) => {
   console.log(ctx.eventType, ctx.data);
 });
 ```
+
+### 群聊消息的两种投递模式
+
+QQ 平台对群消息有两种投递模式（由群主 / 群管理员在机器人资料页开关），SDK 会把它们归一成同一套事件与字段：
+
+| | 艾特模式 | 获取群内全部消息 |
+| --- | --- | --- |
+| 触发 | 仅被 @ 时推 `GROUP_AT_MESSAGE_CREATE` | 群内每条消息推 `GROUP_MESSAGE_CREATE` |
+| @ 消息的报文 | `content` 已去掉 @ 前缀；`mentions` **不含机器人自身** | `content` 保留 `<@openid>`；`mentions` 里有 `is_you: true` 的那一项 |
+| 普通消息 | 不推送 | 照常推送 |
+
+归一化后的统一语义：
+
+- 被 @ 的消息统一派发 `message.group.at`（全量模式下也是），`sub_type` 为 `"at"`；普通群消息派发 `message.group`，`sub_type` 为 `"normal"`。
+- `mentioned_me`：本条消息是否 @ 了机器人自己（艾特模式恒为 `true`）。
+- `plain_text` / `message` 中**不含对机器人自己的 @**，两种模式下内容逐字节一致。
+- `mentions`：平台下发的原始 @ 列表（含 `is_you`，官方文档未记载该字段）；`sender.bot` 标识作者是否为机器人。
+
+> **0.2.0 行为变更**（升级时注意）：
+> 1. 全量模式下被 @ 的消息改派 `message.group.at`（此前只派发 `message.group`），`sub_type` 变为 `"at"`；
+> 2. `plain_text` / `message` 不再包含对机器人自己的 @（与艾特模式对齐）；
+> 3. 同一事件名的监听器每次派发只触发一次（此前 `INTERACTION_CREATE` 会让 `notice` 父级触发多次）。
 
 ## 消息发送
 
@@ -295,10 +317,17 @@ import {
 } from "ska-bot";
 
 bot.use(errorHandler({ reply: "服务开小差了，请稍后再试~" }));
-bot.use(messageFilter({ skipSelfEcho: true, dedupWindowMs: 5000 }));
+// skipBotAuthor：过滤机器人（含其它机器人）发的消息。群 / 单聊场景的自回声请用这个——
+// skipSelfEcho 依赖 selfId，而它与群内 openid 不同源，只对频道场景可靠。
+bot.use(messageFilter({ skipSelfEcho: true, skipBotAuthor: true, dedupWindowMs: 5000 }));
 bot.use(mentionGate({ requireMentionInGroup: true }));
 bot.use(contentSanitizer({ stripBotMention: true }));   // 注意：必须在 mentionGate 之后
-bot.use(rateLimiter({ perUser: { limit: 5, windowMs: 5000 } }));
+// appliesTo：只对满足条件的消息计数与限流。全量模式下用它放行「只入库不回复」的群消息，
+// 避免闲聊挤占回复额度、也不让历史入库被限流静默丢弃。
+bot.use(rateLimiter({
+  perUser: { limit: 5, windowMs: 5000 },
+  appliesTo: (ctx) => ctx.message.sub_type === "at" || ctx.message.message_type === "private",
+}));
 
 // 自定义中间件
 bot.use(async (ctx, next) => {

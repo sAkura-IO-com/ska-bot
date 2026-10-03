@@ -73,6 +73,12 @@ export function errorHandler(options: ErrorHandlerOptions = {}): Middleware {
 export interface MessageFilterOptions {
   /** 跳过机器人自己发的消息（防回声），默认 true。 */
   skipSelfEcho?: boolean;
+  /**
+   * 跳过机器人作者的消息（含其它机器人），默认 false。
+   *
+   * 群 / 单聊场景 selfId 与 openid 不同源，`skipSelfEcho` 不可靠，自回声请用这个。
+   */
+  skipBotAuthor?: boolean;
   /** 去重窗口（毫秒）。设为 0 关闭。默认 5000。 */
   dedupWindowMs?: number;
   /** 过滤空消息（无文本且无附件），默认 true。 */
@@ -92,6 +98,7 @@ export interface MessageFilterOptions {
 /** 消息过滤：自回声、重复消息、空消息。 */
 export function messageFilter(options: MessageFilterOptions = {}): Middleware {
   const skipSelfEcho = options.skipSelfEcho !== false;
+  const skipBotAuthor = options.skipBotAuthor === true;
   const windowMs = options.dedupWindowMs ?? 5000;
   const skipEmpty = options.skipEmpty !== false;
   const store = options.store;
@@ -115,6 +122,11 @@ export function messageFilter(options: MessageFilterOptions = {}): Middleware {
 
     if (skipSelfEcho && message.sender.user_id === ctx.state.selfId) {
       ctx.stop("self-echo");
+      return;
+    }
+
+    if (skipBotAuthor && message.sender.bot === true) {
+      ctx.stop("bot-author");
       return;
     }
 
@@ -227,6 +239,11 @@ export interface RateLimiterOptions {
   /** 超限时的提示，默认不提示。 */
   notice?: string;
   /**
+   * 只对满足条件的消息计数与限流，返回 false 的消息直接放行。
+   * 用于「只入库不回复」的流量绕开限流，避免回复额度被群闲聊挤占。
+   */
+  appliesTo?: (ctx: MiddlewareContext) => boolean;
+  /**
    * 外部存储：注入后限流计数跨实例共享，多副本部署下依然有效。
    *
    * 不注入时使用实例内存，仅单实例内有效（Serverless 多副本下为近似限流）。
@@ -275,6 +292,11 @@ export function rateLimiter(options: RateLimiterOptions = {}): Middleware {
   };
 
   return async (ctx, next) => {
+    if (options.appliesTo && !options.appliesTo(ctx)) {
+      await next();
+      return;
+    }
+
     const userKey = ctx.message.sender.user_id;
     const scopeKey = ctx.message.group_id ?? ctx.message.channel_id ?? ctx.message.user_openid ?? "unknown";
 
@@ -429,7 +451,11 @@ export function mentionGate(options: MentionGateOptions = {}): Middleware {
       .filter((elem) => elem.type === "at")
       .map((elem) => String((elem.data as { user_id: string }).user_id));
 
-    const mentionedMe = ats.some((id) => selfIds.has(id));
+    // 艾特模式的 content 已被平台剥掉 @（解析结果里没有 at 段），全量模式靠 is_you 标记
+    const mentionedMe =
+      message.mentioned_me === true ||
+      message.sub_type === "at" ||
+      ats.some((id) => selfIds.has(id));
 
     if (message.message_type === "private") {
       if (alwaysC2C) {

@@ -34,8 +34,14 @@ export interface ParseOptions {
   messageReference?: { message_id?: string };
   /** 附件列表（会被消费，调用方对象中该字段会被删除）。 */
   attachments?: RawAttachment[];
-  /** @ 列表，用于把 `<@!id>` 还原为昵称。 */
-  mentions?: Array<{ id?: string; username?: string; user_openid?: string; member_openid?: string }>;
+  /** @ 列表，用于把 `<@!id>` 还原为昵称；`is_you` 的项会被整段剥掉。 */
+  mentions?: Array<{
+    id?: string;
+    username?: string;
+    user_openid?: string;
+    member_openid?: string;
+    is_you?: boolean;
+  }>;
 }
 
 export interface ParseResult {
@@ -96,9 +102,11 @@ export function parseMessage(payload: ParseOptions): ParseResult {
 
     const parsed = parseTag(match, payload.mentions);
     if (parsed) {
-      elements.push(parsed.element);
+      if (parsed.element) elements.push(parsed.element);
       brief += parsed.brief;
       plainText += parsed.plain;
+      // 自 @ 被剥掉后吃掉平台残留的一个空格，与艾特模式（content 已剥 @ 且 trimStart）对齐
+      if (parsed.element === null && template.startsWith(" ")) template = template.slice(1);
     } else {
       elements.push({ type: "text", data: { text: match } });
       brief += match;
@@ -145,7 +153,8 @@ export function parseMessage(payload: ParseOptions): ParseResult {
 }
 
 interface ParsedTag {
-  element: MessageElem;
+  /** null = 该标记被有意丢弃（如对机器人自己的 @）。 */
+  element: MessageElem | null;
   brief: string;
   plain: string;
 }
@@ -166,7 +175,13 @@ function parseTag(
         plain: "@全体成员 ",
       };
     }
-    const mention = mentions?.find((m) => m.id === rawId);
+    const mention = mentions?.find(
+      (m) => m.id === rawId || m.member_openid === rawId || m.user_openid === rawId,
+    );
+    if (mention?.is_you) {
+      // 对机器人自己的 @：艾特模式下平台已从 content 剥掉，这里对齐同一语义
+      return { element: null, brief: "<at,self-stripped>", plain: "" };
+    }
     const name = mention?.username ?? rawId;
     return {
       element: { type: "at", data: { user_id: rawId, user_name: name } },

@@ -261,6 +261,144 @@ describe("Bot 端到端", () => {
   });
 });
 
+describe("全量消息模式", () => {
+  const BOT_OPENID = "844071DD4C60EE47FF7DF938F3675D81";
+
+  const fullModeAt = (overrides: Record<string, unknown> = {}) => ({
+    id: "fm1",
+    content: `<@${BOT_OPENID}> 我艾特你一下。`,
+    group_openid: "g1",
+    timestamp: "1750000000",
+    author: { member_openid: "u1", username: "小明", bot: false },
+    mentions: [{ id: BOT_OPENID, username: "本地测试bot", bot: true, is_you: true }],
+    ...overrides,
+  });
+
+  it("被 @ 的消息各层级监听器只触发一次", async () => {
+    const bot = new Bot({ appid: APPID, secret: SECRET });
+    const at: MessageEvent[] = [];
+    const group: MessageEvent[] = [];
+    const all: MessageEvent[] = [];
+    bot.on("message.group.at", (msg) => void at.push(msg));
+    bot.on("message.group", (msg) => void group.push(msg));
+    bot.on("message", (msg) => void all.push(msg));
+
+    await bot.handleWebhook(makeWebhookBody("GROUP_MESSAGE_CREATE", fullModeAt()));
+
+    expect(at).toHaveLength(1);
+    expect(group).toHaveLength(1);
+    expect(all).toHaveLength(1);
+    expect(at[0].mentioned_me).toBe(true);
+    expect(at[0].plain_text).toBe("我艾特你一下。");
+  });
+
+  it("普通群消息只入 message.group", async () => {
+    const bot = new Bot({ appid: APPID, secret: SECRET });
+    const at: MessageEvent[] = [];
+    const group: MessageEvent[] = [];
+    bot.on("message.group.at", (msg) => void at.push(msg));
+    bot.on("message.group", (msg) => void group.push(msg));
+
+    await bot.handleWebhook(
+      makeWebhookBody("GROUP_MESSAGE_CREATE", fullModeAt({ id: "fm2", content: "随便聊聊", mentions: [] })),
+    );
+
+    expect(at).toHaveLength(0);
+    expect(group).toHaveLength(1);
+    expect(group[0].sub_type).toBe("normal");
+  });
+
+  it("skipBotAuthor 过滤机器人作者的消息", async () => {
+    const bot = new Bot({ appid: APPID, secret: SECRET });
+    bot.use(messageFilter({ skipBotAuthor: true }));
+    const received: MessageEvent[] = [];
+    bot.on("message.group", (msg) => void received.push(msg));
+
+    await bot.handleWebhook(
+      makeWebhookBody(
+        "GROUP_MESSAGE_CREATE",
+        fullModeAt({
+          id: "fm3",
+          content: "机器人回复",
+          mentions: [],
+          author: { member_openid: BOT_OPENID, username: "本地测试bot", bot: true },
+        }),
+      ),
+    );
+    expect(received).toHaveLength(0);
+
+    await bot.handleWebhook(makeWebhookBody("GROUP_MESSAGE_CREATE", fullModeAt({ id: "fm4" })));
+    expect(received).toHaveLength(1);
+  });
+
+  it("mentionGate 认全量模式的 is_you 标记", async () => {
+    const bot = new Bot({ appid: APPID, secret: SECRET });
+    bot.use(mentionGate({ requireMentionInGroup: true }));
+    const received: MessageEvent[] = [];
+    bot.on("message.group", (msg) => void received.push(msg));
+
+    await bot.handleWebhook(
+      makeWebhookBody("GROUP_MESSAGE_CREATE", fullModeAt({ id: "fm5", content: "普通聊天", mentions: [] })),
+    );
+    expect(received).toHaveLength(0);
+
+    await bot.handleWebhook(makeWebhookBody("GROUP_MESSAGE_CREATE", fullModeAt({ id: "fm6" })));
+    expect(received).toHaveLength(1);
+  });
+
+  it("rateLimiter 的 appliesTo 放行只入库的消息", async () => {
+    const bot = new Bot({ appid: APPID, secret: SECRET });
+    bot.use(
+      rateLimiter({
+        perUser: { limit: 2, windowMs: 60_000 },
+        appliesTo: (ctx) => ctx.message.sub_type === "at",
+      }),
+    );
+    const normal: MessageEvent[] = [];
+    const at: MessageEvent[] = [];
+    bot.on("message.group", (msg) => void (msg.sub_type === "at" ? at : normal).push(msg));
+
+    for (let i = 0; i < 5; i++) {
+      await bot.handleWebhook(
+        makeWebhookBody("GROUP_MESSAGE_CREATE", fullModeAt({ id: `n${i}`, content: `闲聊${i}`, mentions: [] })),
+      );
+    }
+    expect(normal).toHaveLength(5);
+
+    for (let i = 0; i < 3; i++) {
+      await bot.handleWebhook(makeWebhookBody("GROUP_MESSAGE_CREATE", fullModeAt({ id: `a${i}` })));
+    }
+    expect(at).toHaveLength(2);
+  });
+
+  it("selfId 拉取失败时负缓存，不逐条重试", async () => {
+    const mock = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("getAppAccessToken")) return jsonResponse({ access_token: "t", expires_in: 7200 });
+      if (url.endsWith("/users/@me")) return jsonResponse({ error: "boom" }, 500);
+      return jsonResponse({ id: "sent-1" });
+    });
+    vi.stubGlobal("fetch", mock);
+
+    const bot = new Bot({ appid: APPID, secret: SECRET });
+    const received: MessageEvent[] = [];
+    bot.on("message.private.friend", (msg) => void received.push(msg));
+
+    for (let i = 0; i < 3; i++) {
+      await bot.handleWebhook(
+        makeWebhookBody("C2C_MESSAGE_CREATE", { id: `nb${i}`, content: "hi", author: { user_openid: "u1" } }),
+      );
+    }
+
+    expect(received).toHaveLength(3);
+    const selfInfoCalls = mock.mock.calls.filter(([input]) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : (input as Request).url;
+      return url.endsWith("/users/@me");
+    });
+    expect(selfInfoCalls).toHaveLength(1);
+  });
+});
+
 describe("中间件", () => {
   it("mentionGate 拦截未 @ 机器人的群消息", async () => {
     const bot = new Bot({ appid: APPID, secret: SECRET });

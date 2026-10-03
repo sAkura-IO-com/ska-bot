@@ -83,7 +83,7 @@ export class TokenManager {
     this.logger = config.logger;
     this.store = config.store ?? new MemoryTokenStore();
     this.timeoutMs = config.timeoutMs ?? 10_000;
-    this.userAgent = config.userAgent ?? "ska-bot/0.1.0";
+    this.userAgent = config.userAgent ?? "ska-bot/0.2.0";
   }
 
   private get cacheKey(): string {

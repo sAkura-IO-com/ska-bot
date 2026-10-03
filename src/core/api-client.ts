@@ -48,7 +48,7 @@ export class ApiClient {
     this.baseUrl = (config.baseUrl ?? DEFAULT_API_BASE_URL).replace(/\/+$/, "");
     this.defaultTimeoutMs = config.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.uploadTimeoutMs = config.uploadTimeoutMs ?? UPLOAD_TIMEOUT_MS;
-    this.userAgent = config.userAgent ?? "ska-bot/0.1.0";
+    this.userAgent = config.userAgent ?? "ska-bot/0.2.0";
     this.logger = config.logger;
   }
 

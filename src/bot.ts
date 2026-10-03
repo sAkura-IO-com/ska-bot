@@ -127,6 +127,8 @@ export class Bot implements WebhookCapable {
   private readonly middlewares: Middleware[] = [];
   private readonly listeners = new Map<string, Set<Handler>>();
   private selfId: string | null = null;
+  /** selfId 拉取失败的时间戳，负缓存避免每条消息都打一次 API。 */
+  private selfIdFailedAt = 0;
   /** 运行时注入的后台任务续命能力（见 `setWaitUntil`）。 */
   private waitUntil?: (task: Promise<unknown>) => void;
 
@@ -649,13 +651,17 @@ export class Bot implements WebhookCapable {
    */
   private async resolveSelfId(): Promise<string | undefined> {
     if (this.selfId) return this.selfId;
+    if (Date.now() - this.selfIdFailedAt < SELF_ID_RETRY_MS) return undefined;
     try {
       const info = await this.botService.getSelfInfo();
       if (info.id) {
         this.selfId = info.id;
+        this.selfIdFailedAt = 0;
         return info.id;
       }
+      this.selfIdFailedAt = Date.now();
     } catch (error) {
+      this.selfIdFailedAt = Date.now();
       this.logger.debug?.(`[ska-bot:bot] 获取自身信息失败: ${formatErrorMessage(error)}`);
     }
     return undefined;
@@ -708,3 +714,6 @@ function isMessageLike(event: unknown): boolean {
 function isActionLike(event: unknown): boolean {
   return typeof event === "object" && event !== null && (event as ActionEvent).message_type === "action";
 }
+
+/** selfId 拉取失败后的重试间隔。 */
+const SELF_ID_RETRY_MS = 10 * 60_000;
