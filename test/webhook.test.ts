@@ -343,11 +343,19 @@ describe("Webhook 安全", () => {
     expect(response.status).toBe(200);
   });
 
-  it("重复的事件 id 或消息 id 被拒绝", async () => {
+  it("重复的事件 id 或消息 id 仍回 ACK，但不再分发", async () => {
     const received: string[] = [];
+    const debug: string[] = [];
+    const warn: string[] = [];
     const handler = new WebhookHandler(
       { secret: SECRET },
       {
+        logger: {
+          info: () => {},
+          error: () => {},
+          warn: (msg) => warn.push(msg),
+          debug: (msg) => debug.push(msg),
+        },
         onEvent: (packet) => {
           const data = (packet.d ?? {}) as { id?: string; message_id?: string };
           received.push(String(packet.id ?? data.id ?? data.message_id));
@@ -359,14 +367,20 @@ describe("Webhook 安全", () => {
     const first = await handler.handle(makeSigned(byEventId));
     const second = await handler.handle(makeSigned(byEventId));
     expect(first.status).toBe(200);
-    expect(second.status).toBe(409);
-    expect(JSON.parse(second.body)).toEqual({ error: "duplicate event" });
+    expect(second.status).toBe(200);
+    expect(JSON.parse(second.body)).toEqual({ op: OpCode.HTTP_CALLBACK_ACK, d: {} });
+    expect(JSON.parse(second.body)).toEqual(JSON.parse(first.body));
 
     const byMessageId = { op: 0, t: "X", d: { message_id: "only-message", content: "hi" } };
-    expect((await handler.handle(makeSigned(byMessageId))).status).toBe(200);
-    expect((await handler.handle(makeSigned(byMessageId))).status).toBe(409);
+    const messageFirst = await handler.handle(makeSigned(byMessageId));
+    const messageAgain = await handler.handle(makeSigned(byMessageId));
+    expect(messageFirst.status).toBe(200);
+    expect(messageAgain.status).toBe(200);
+    expect(JSON.parse(messageAgain.body)).toEqual({ op: OpCode.HTTP_CALLBACK_ACK, d: {} });
 
     expect(received).toEqual(["evt-replay", "only-message"]);
+    expect(debug.some((line) => line.includes("跳过重复事件"))).toBe(true);
+    expect(warn.some((line) => line.includes("重复"))).toBe(false);
   });
 
   it("不同事件 id 即使消息 id 相同也会分别分发", async () => {
@@ -401,7 +415,9 @@ describe("Webhook 安全", () => {
     const body = { op: 0, id: "evt-hook", t: "X", d: { id: "m-hook" } };
     const stale = makeSigned(body, "1750000000");
     expect((await handler.handle(stale)).status).toBe(200);
-    expect((await handler.handle(stale)).status).toBe(409);
+    const replayed = await handler.handle(stale);
+    expect(replayed.status).toBe(200);
+    expect(JSON.parse(replayed.body)).toEqual({ op: OpCode.HTTP_CALLBACK_ACK, d: {} });
     expect(seen.has("event:evt-hook")).toBe(true);
     expect(received).toHaveLength(1);
 
@@ -463,7 +479,10 @@ describe("Webhook 安全", () => {
       },
     });
     expect((await opened.handleWebhook(request)).status).toBe(200);
-    expect((await opened.handleWebhook(request)).status).toBe(409);
+    const replayed = await opened.handleWebhook(request);
+    expect(replayed.status).toBe(200);
+    expect(JSON.parse(replayed.body)).toEqual({ op: OpCode.HTTP_CALLBACK_ACK, d: {} });
+    expect(seen.size).toBe(1);
   });
 
   it("非法窗口配置在构造时失败", () => {

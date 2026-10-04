@@ -15,6 +15,7 @@
  *     因此 plain_token / event_ts 必须先通过字符集校验，否则攻击者可以把
  *     伪造的事件 JSON 交给 op:13，拿回的签名直接当成 op:0 使用。
  *   - op:0 额外要求签名时间戳在允许窗口内，并按事件 id / 消息 id 做短 TTL 去重。
+ *     重复事件仍回 op:12，只跳过分发，避免平台因非 2xx 而反复重推。
  */
 
 import { OpCode, type DataPacket } from "../constants.js";
@@ -34,7 +35,7 @@ export const DEFAULT_REPLAY_TTL_MS = 10 * 60 * 1000;
 /**
  * 自定义去重。
  *
- * @returns `true` 表示第一次见到该键（应分发），`false` 表示重复（应拒绝）。
+ * @returns `true` 表示第一次见到该键（应分发），`false` 表示重复（跳过分发，仍回 ACK）。
  * 实现需要自己遵守 `ttlMs`，并保证并发下的原子性。抛错时本次请求失败关闭（503），不会分发。
  */
 export type RememberEvent = (key: string, ttlMs: number) => boolean | Promise<boolean>;
@@ -91,7 +92,8 @@ export interface WebhookHandlerOptions {
    */
   timestampToleranceMs?: number | false;
   /**
-   * 事件去重 TTL，单位毫秒。重复的事件 id（没有则用消息 id）在窗口内返回 409，不再分发。
+   * 事件去重 TTL，单位毫秒。重复的事件 id（没有则用消息 id）在窗口内不再分发，
+   * 仍返回与正常事件相同的 `op:12` ACK（平台拿不到 2xx 会重推）。
    * 默认 {@link DEFAULT_REPLAY_TTL_MS}，且不会短于 `timestampToleranceMs`。
    * 传 `false` 或 `0` 关闭。
    */
@@ -126,6 +128,11 @@ function jsonResponse(status: number, payload: unknown): WebhookResponse {
     headers: { "Content-Type": "application/json; charset=utf-8" },
     body: JSON.stringify(payload),
   };
+}
+
+/** 平台要求的事件回包。重复投递也用这份正文，避免被当成失败重推。 */
+function ackResponse(): WebhookResponse {
+  return jsonResponse(200, { op: OpCode.HTTP_CALLBACK_ACK, d: {} });
 }
 
 /**
@@ -279,7 +286,7 @@ export class WebhookHandler {
     }
 
     if (packet.op === OpCode.DISPATCH) {
-      const duplicate = await this.rejectReplay(packet);
+      const duplicate = await this.acknowledgeReplay(packet);
       if (duplicate) return duplicate;
 
       const task = this.dispatch(packet);
@@ -294,8 +301,7 @@ export class WebhookHandler {
       this.logger?.debug?.(`[ska-bot:webhook] 忽略未知 opcode: ${packet.op}`);
     }
 
-    // ACK
-    return jsonResponse(200, { op: OpCode.HTTP_CALLBACK_ACK, d: {} });
+    return ackResponse();
   }
 
   /**
@@ -374,8 +380,11 @@ export class WebhookHandler {
     return null;
   }
 
-  /** 命中去重时返回 409；应继续分发时返回 null。 */
-  private async rejectReplay(packet: DataPacket): Promise<WebhookResponse | null> {
+  /**
+   * 命中去重时返回正常 ACK，且不再分发。
+   * 应继续分发时返回 null。
+   */
+  private async acknowledgeReplay(packet: DataPacket): Promise<WebhookResponse | null> {
     if (this.replayTtlMs === false) return null;
     const key = webhookReplayKey(packet);
     if (!key) return null;
@@ -383,8 +392,8 @@ export class WebhookHandler {
     try {
       const first = await this.remember(key, this.replayTtlMs);
       if (!first) {
-        this.logger?.warn?.(`[ska-bot:webhook] 拒绝重复事件: ${key}`);
-        return jsonResponse(409, { error: "duplicate event" });
+        this.logger?.debug?.(`[ska-bot:webhook] 跳过重复事件: ${key}`);
+        return ackResponse();
       }
     } catch (error) {
       this.logger?.error?.(

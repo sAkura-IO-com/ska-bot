@@ -80,7 +80,8 @@ export interface BotConfig {
   timestampToleranceMs?: WebhookHandlerOptions["timestampToleranceMs"];
   /**
    * 事件去重 TTL（毫秒）。默认至少 10 分钟，且不会短于时间戳窗口。
-   * 传 `false` 或 `0` 关闭。见 {@link WebhookHandlerOptions.replayTtlMs}。
+   * 重复事件仍回 `op:12` ACK，只跳过分发。传 `false` 或 `0` 关闭。
+   * 见 {@link WebhookHandlerOptions.replayTtlMs}。
    */
   replayTtlMs?: WebhookHandlerOptions["replayTtlMs"];
   /** 进程内去重 LRU 容量。默认 2048。 */
