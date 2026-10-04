@@ -36,7 +36,7 @@ function signBody(timestamp: string, body: string): string {
 
 function dispatchRequest() {
   const raw = JSON.stringify({ op: 0, t: "C2C_MESSAGE_CREATE", d: { id: "m1", content: "hi" } });
-  const ts = "1750000000";
+  const ts = String(Math.floor(Date.now() / 1000));
   return {
     body: Buffer.from(raw),
     headers: { "x-signature-timestamp": ts, "x-signature-ed25519": signBody(ts, raw) },
@@ -197,7 +197,7 @@ describe("Bot / Next.js 的 waitUntil 注入", () => {
       t: "C2C_MESSAGE_CREATE",
       d: { id: "m1", content: "hi", author: { user_openid: "u1" } },
     });
-    const ts = "1750000000";
+    const ts = String(Math.floor(Date.now() / 1000));
     const started = Date.now();
     const response = await bot.handleWebhook({
       body: Buffer.from(raw),
@@ -229,7 +229,7 @@ describe("Bot / Next.js 的 waitUntil 注入", () => {
       t: "C2C_MESSAGE_CREATE",
       d: { id: "m1", content: "hi", author: { user_openid: "u1" } },
     });
-    const ts = "1750000000";
+    const ts = String(Math.floor(Date.now() / 1000));
     await bot.handleWebhook({
       body: Buffer.from(raw),
       headers: { "x-signature-timestamp": ts, "x-signature-ed25519": botSign(ts, raw) },
@@ -255,7 +255,7 @@ describe("Bot / Next.js 的 waitUntil 注入", () => {
       t: "C2C_MESSAGE_CREATE",
       d: { id: "m1", content: "hi", author: { user_openid: "u1" } },
     });
-    const ts = "1750000000";
+    const ts = String(Math.floor(Date.now() / 1000));
     const request = new Request("https://example.com/api/qq/webhook", {
       method: "POST",
       headers: {

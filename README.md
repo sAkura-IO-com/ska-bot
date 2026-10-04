@@ -93,6 +93,29 @@ export async function POST(request: Request) {
 3. 平台会下发 `op:13` 校验请求，SDK 自动完成 Ed25519 签名应答
 4. 保存后即可收到事件推送
 
+### 回调安全（0.2.1）
+
+`op:13` 与 `op:0` 共用 Bot Secret 派生的 Ed25519 密钥：校验响应签的是 `event_ts + plain_token`，事件验签拼的是 `X-Signature-Timestamp + 原始 body`。SDK 因此不会对任意字符串签名。
+
+- `plain_token` 必须匹配 `^[A-Za-z0-9_-]{1,128}$`（官方示例 `Arq0D5A61EgUu4OxUvOp`）
+- `event_ts` 只能是 1–20 位数字（官方示例 `1725442341`）。它是待签名材料，不参与新鲜度判断
+- 不符合时返回 400，响应里没有签名
+
+官方校验请求只带 `User-Agent` 和 `X-Bot-Appid`，不带签名头，这种请求会照常应答。若同时带了 `X-Signature-Timestamp` 与 `X-Signature-Ed25519`，则先按事件验签规则校验，失败返回 401，不会回签名。
+
+`op:0` 在验签通过后还有两道限制：
+
+| 选项 | 默认 | 说明 |
+| --- | --- | --- |
+| `timestampToleranceMs` | `300000`（±5 分钟） | 签名时间戳必须落在该窗口内。`false` 或 `0` 关闭 |
+| `replayTtlMs` | `600000`（10 分钟，且不短于时间戳窗口） | 同一事件 id（没有则用 `d.id` / `d.message_id`）只分发一次，重复返回 409。`false` 或 `0` 关闭 |
+| `replayCacheSize` | `2048` | 进程内 LRU 容量 |
+| `rememberEvent` | 内置 LRU | `(key, ttlMs) => boolean`，返回 `true` 表示第一次见到。多实例请换成共享存储 |
+
+`new Bot({ ... })` 与 `new WebhookHandler({ ... })` 使用同名可选项，不传则保持上表默认。`skipSignatureVerify: true` 只用于本地调试，会同时跳过时间戳检查。
+
+进程内 LRU 看不到其他实例上的重放；时间戳窗口不依赖共享状态。跨实例去重请注入 `rememberEvent`。
+
 ## 其他部署形态
 
 ```ts
@@ -524,7 +547,7 @@ src/
 ├── types.ts                # 协议类型
 ├── streaming.ts            # 单聊流式消息会话
 ├── errors.ts / logger.ts   # 错误与日志
-├── webhook/                # 验签、处理器、能力契约
+├── webhook/                # 验签、op:13 校验、时间戳窗口、事件去重
 ├── core/                   # HTTP 客户端、token、重试、路由
 ├── message/                # 消息段、构建器、解析器
 ├── events/                 # 事件注册表与类型

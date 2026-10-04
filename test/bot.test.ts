@@ -95,7 +95,7 @@ function jsonResponse(payload: unknown, status = 200): Response {
 
 function makeWebhookBody(eventType: string, data: Record<string, unknown>) {
   const raw = JSON.stringify({ op: 0, t: eventType, d: data });
-  const timestamp = "1750000000";
+  const timestamp = String(Math.floor(Date.now() / 1000));
   return { body: Buffer.from(raw), headers: { "x-signature-timestamp": timestamp, "x-signature-ed25519": signBody(timestamp, raw) } };
 }
 
@@ -411,7 +411,7 @@ describe("中间件", () => {
     );
     expect(received).toHaveLength(0);
 
-    await bot.handleWebhook(makeWebhookBody("GROUP_MESSAGE_CREATE", groupMessage()));
+    await bot.handleWebhook(makeWebhookBody("GROUP_MESSAGE_CREATE", groupMessage({ id: "m-mentioned" })));
     expect(received).toHaveLength(1);
   });
 
