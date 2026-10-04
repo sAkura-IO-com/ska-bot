@@ -31,30 +31,37 @@ export function formatFileSize(bytes: number): string {
  * 叠加按 `seed` 维度递增的计数器，保证同一消息的多条回复序号互异。
  */
 interface MsgSeqCounter {
+  /** 该 seed 已发出的条数，下次调用再加一。 */
   value: number;
   updatedAt: number;
+  /** 首次见到该 seed 时确定，之后不再随时间变化。 */
+  base: number;
 }
 
 const msgSeqCounters = new Map<string, MsgSeqCounter>();
 const MSG_SEQ_COUNTER_MAX = 2000;
 const MSG_SEQ_COUNTER_TTL_MS = 10 * 60 * 1000;
 
-/** 生成消息序号（0..65535），同一 seed 内递增且不重复。 */
-export function getNextMsgSeq(seed: string): number {
-  const timePart = Date.now() % 100_000_000;
+/** 由 seed 得到 0..65535 的散列，用来错开不同消息的起始序号。 */
+function hashSeed(seed: string): number {
   let hash = 0;
   for (let i = 0; i < seed.length; i++) {
-    hash = (hash * 31 + seed.charCodeAt(i)) % 65536;
+    hash = (hash * 31 + seed.charCodeAt(i)) % 65_536;
   }
+  return hash;
+}
 
-  // 同一 seed 的递增计数器：确保连发多条回复时 seq 不撞号
+/** 生成消息序号（0..65535），同一 seed 内递增且不重复。 */
+export function getNextMsgSeq(seed: string): number {
   const now = Date.now();
-  const counter = msgSeqCounters.get(seed)?.value ?? 0;
-  msgSeqCounters.set(seed, { value: (counter + 1) % 65_536, updatedAt: now });
+  const existing = msgSeqCounters.get(seed);
+  // 基数只在首次出现时取一次。若每次都混入 Date.now()，跨毫秒的异或会抵消计数器。
+  const base = existing?.base ?? ((now % 100_000_000) ^ hashSeed(seed)) % 65_536;
+  const counter = existing?.value ?? 0;
+  msgSeqCounters.set(seed, { value: (counter + 1) % 65_536, updatedAt: now, base });
   pruneMsgSeqCounters(now);
 
-  // 计数器参与叠加，既保留时间/内容随机性，又保证同毫秒内不撞号
-  return ((timePart ^ hash) + counter) % 65_536;
+  return (base + counter) % 65_536;
 }
 
 /**

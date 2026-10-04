@@ -36,7 +36,12 @@ import type { IntentName } from "./constants.js";
 import { parseEvent } from "./events/registry.js";
 import type { ActionEvent, EventMap, MessageEvent } from "./events/types.js";
 import { WebhookHandler } from "./webhook/handler.js";
-import type { WebhookRequest, WebhookResponse } from "./webhook/handler.js";
+import type {
+  RememberEvent,
+  WebhookHandlerOptions,
+  WebhookRequest,
+  WebhookResponse,
+} from "./webhook/handler.js";
 import type { WebhookCapable } from "./webhook/portable.js";
 import { User, Group, Channel, Guild, Direct } from "./entities/index.js";
 import type { EntityContext } from "./entities/index.js";
@@ -66,8 +71,26 @@ export interface BotConfig {
   tokenStore?: TokenStore;
   /** 上传结果缓存。 */
   uploadCache?: UploadCache;
-  /** 跳过签名校验（仅本地调试）。 */
+  /** 跳过签名校验（仅本地调试）。开启后也会跳过时间戳新鲜度检查。 */
   skipSignatureVerify?: boolean;
+  /**
+   * `op:0` 签名时间戳允许的偏差（毫秒）。默认 ±5 分钟。
+   * 传 `false` 或 `0` 关闭。见 {@link WebhookHandlerOptions.timestampToleranceMs}。
+   */
+  timestampToleranceMs?: WebhookHandlerOptions["timestampToleranceMs"];
+  /**
+   * 事件去重 TTL（毫秒）。默认至少 10 分钟，且不会短于时间戳窗口。
+   * 重复事件仍回 `op:12` ACK，只跳过分发。传 `false` 或 `0` 关闭。
+   * 见 {@link WebhookHandlerOptions.replayTtlMs}。
+   */
+  replayTtlMs?: WebhookHandlerOptions["replayTtlMs"];
+  /** 进程内去重 LRU 容量。默认 2048。 */
+  replayCacheSize?: number;
+  /**
+   * 替换内置去重。返回 `true` 表示首次见到该键。
+   * 多实例请注入共享存储实现。
+   */
+  rememberEvent?: RememberEvent;
   /** 请求超时。 */
   timeoutMs?: number;
 }
@@ -176,6 +199,10 @@ export class Bot implements WebhookCapable {
         secret: config.secret,
         skipVerify: config.skipSignatureVerify,
         onValidation: () => this.logger.info("[ska-bot:bot] 回调地址校验通过"),
+        timestampToleranceMs: config.timestampToleranceMs,
+        replayTtlMs: config.replayTtlMs,
+        replayCacheSize: config.replayCacheSize,
+        rememberEvent: config.rememberEvent,
       },
       {
         logger: this.logger,

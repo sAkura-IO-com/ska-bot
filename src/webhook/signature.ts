@@ -82,7 +82,41 @@ export function verifyWebhookSignature(params: {
   }
 }
 
-/** 生成回调地址校验（op:13）响应体。 */
+/**
+ * `plain_token` 允许的字符集。
+ *
+ * 官方回调校验示例为 `Arq0D5A61EgUu4OxUvOp`（字母数字，约 20 位）。
+ * 这里放宽到 `[A-Za-z0-9_-]{1,128}`，兼容该示例，也兼容更短的令牌，
+ * 但拒绝 `{`、引号、空白等能拼出事件 JSON 的字符。
+ */
+export const PLAIN_TOKEN_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * `event_ts` 只允许十进制数字，长度 1–20。
+ * 官方示例是 10 位秒级时间戳（如 `1725442341`）。
+ */
+export const EVENT_TS_PATTERN = /^\d{1,20}$/;
+
+/**
+ * 判断 op:13 待签名材料是否安全。
+ *
+ * 响应签名的原文是 `event_ts + plain_token`，与 op:0 验签的
+ * `timestamp + body` 使用同一把密钥。若原文能以 `{` 开头或包含 JSON
+ * 结构字符，攻击者就能把伪造的事件正文交给 op:13 换取合法签名。
+ */
+export function isSafeValidationMaterial(plainToken: string, eventTs: string): boolean {
+  if (typeof plainToken !== "string" || typeof eventTs !== "string") return false;
+  if (!PLAIN_TOKEN_PATTERN.test(plainToken) || !EVENT_TS_PATTERN.test(eventTs)) return false;
+  const signed = eventTs + plainToken;
+  return !signed.startsWith("{") && !signed.includes("{") && !signed.includes("}");
+}
+
+/**
+ * 生成回调地址校验（op:13）响应体。
+ *
+ * 签名原文是 `event_ts + plain_token`。本函数不做字符集限制，方便对照官方示例；
+ * HTTP 入口必须先调用 {@link isSafeValidationMaterial}，否则这里就是签名预言机。
+ */
 export function signValidationResponse(params: {
   plainToken: string;
   eventTs: string;

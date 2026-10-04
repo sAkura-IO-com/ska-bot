@@ -1,6 +1,6 @@
 {
   "name": "@sakura-io-com/ska-bot",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "QQ 官方机器人 Serverless SDK（Webhook 模式）— 零依赖、无长驻进程，开箱即用于 Next.js / Vercel / 云函数",
   "type": "module",
   "main": "./dist/index.js",
@@ -24,6 +24,7 @@
     "dist",
     "src",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {

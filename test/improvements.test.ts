@@ -36,7 +36,7 @@ function signBody(timestamp: string, body: string): string {
 
 function dispatchRequest() {
   const raw = JSON.stringify({ op: 0, t: "C2C_MESSAGE_CREATE", d: { id: "m1", content: "hi" } });
-  const ts = "1750000000";
+  const ts = String(Math.floor(Date.now() / 1000));
   return {
     body: Buffer.from(raw),
     headers: { "x-signature-timestamp": ts, "x-signature-ed25519": signBody(ts, raw) },
@@ -197,20 +197,16 @@ describe("Bot / Next.js 的 waitUntil 注入", () => {
       t: "C2C_MESSAGE_CREATE",
       d: { id: "m1", content: "hi", author: { user_openid: "u1" } },
     });
-    const ts = "1750000000";
-    const started = Date.now();
+    const ts = String(Math.floor(Date.now() / 1000));
     const response = await bot.handleWebhook({
       body: Buffer.from(raw),
       headers: { "x-signature-timestamp": ts, "x-signature-ed25519": botSign(ts, raw) },
     });
-    const elapsed = Date.now() - started;
 
     expect(response.status).toBe(200);
-    // 关键语义证明：ACK 返回时业务尚未完成（若等待了，handled 必为 true）
+    // ACK 返回时业务尚未完成。不比较墙钟：验签本身在慢机器上也可能超过几十毫秒。
     expect(handled).toBe(false);
     expect(tasks).toHaveLength(1);
-    // 时序上应远小于业务的 80ms
-    expect(elapsed).toBeLessThan(60);
 
     await Promise.all(tasks);
     expect(handled).toBe(true);            // 后台任务最终完成
@@ -229,7 +225,7 @@ describe("Bot / Next.js 的 waitUntil 注入", () => {
       t: "C2C_MESSAGE_CREATE",
       d: { id: "m1", content: "hi", author: { user_openid: "u1" } },
     });
-    const ts = "1750000000";
+    const ts = String(Math.floor(Date.now() / 1000));
     await bot.handleWebhook({
       body: Buffer.from(raw),
       headers: { "x-signature-timestamp": ts, "x-signature-ed25519": botSign(ts, raw) },
@@ -255,7 +251,7 @@ describe("Bot / Next.js 的 waitUntil 注入", () => {
       t: "C2C_MESSAGE_CREATE",
       d: { id: "m1", content: "hi", author: { user_openid: "u1" } },
     });
-    const ts = "1750000000";
+    const ts = String(Math.floor(Date.now() / 1000));
     const request = new Request("https://example.com/api/qq/webhook", {
       method: "POST",
       headers: {

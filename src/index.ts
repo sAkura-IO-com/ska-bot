@@ -107,17 +107,28 @@ export { ConsoleLogger, noopLogger, resolveLogger } from "./logger.js";
 
 // ============ Webhook ============
 export { WebhookHandler } from "./webhook/handler.js";
+export {
+  DEFAULT_TIMESTAMP_TOLERANCE_MS,
+  DEFAULT_REPLAY_TTL_MS,
+  parseSignatureTimeMs,
+  webhookReplayKey,
+} from "./webhook/handler.js";
 export type {
+  RememberEvent,
   WebhookHandlerCallbacks,
   WebhookHandlerOptions,
   WebhookRequest,
   WebhookResponse,
 } from "./webhook/handler.js";
+export { MemoryReplayCache, DEFAULT_REPLAY_CACHE_SIZE } from "./webhook/replay-cache.js";
 export type { WebhookCapable } from "./webhook/portable.js";
 export {
   ed25519Sign,
   verifyWebhookSignature,
   signValidationResponse,
+  isSafeValidationMaterial,
+  PLAIN_TOKEN_PATTERN,
+  EVENT_TS_PATTERN,
 } from "./webhook/signature.js";
 
 // ============ 核心 ============
