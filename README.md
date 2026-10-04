@@ -108,7 +108,7 @@ export async function POST(request: Request) {
 | 选项 | 默认 | 说明 |
 | --- | --- | --- |
 | `timestampToleranceMs` | `300000`（±5 分钟） | 签名时间戳必须落在该窗口内。`false` 或 `0` 关闭 |
-| `replayTtlMs` | `600000`（10 分钟，且不短于时间戳窗口） | 同一事件 id（没有则用 `d.id` / `d.message_id`）只分发一次。重复仍返回 `200` 与 `op:12` ACK，只跳过分发。`false` 或 `0` 关闭 |
+| `replayTtlMs` | `600000`（10 分钟，且不短于时间戳窗口） | 同一事件 id 只分发一次。没有事件 id 时按 `事件类型:d.id`（否则 `d.message_id`）去重，不同类型可以共用同一个消息 id。重复仍返回 `200` 与 `op:12` ACK，只跳过分发。`false` 或 `0` 关闭 |
 | `replayCacheSize` | `2048` | 进程内 LRU 容量 |
 | `rememberEvent` | 内置 LRU | `(key, ttlMs) => boolean`，返回 `true` 表示第一次见到。多实例请换成共享存储 |
 

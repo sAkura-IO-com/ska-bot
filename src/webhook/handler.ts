@@ -92,7 +92,7 @@ export interface WebhookHandlerOptions {
    */
   timestampToleranceMs?: number | false;
   /**
-   * 事件去重 TTL，单位毫秒。重复的事件 id（没有则用消息 id）在窗口内不再分发，
+   * 事件去重 TTL，单位毫秒。重复的事件 id（没有则用「事件类型:消息 id」）在窗口内不再分发，
    * 仍返回与正常事件相同的 `op:12` ACK（平台拿不到 2xx 会重推）。
    * 默认 {@link DEFAULT_REPLAY_TTL_MS}，且不会短于 `timestampToleranceMs`。
    * 传 `false` 或 `0` 关闭。
@@ -147,7 +147,9 @@ export function parseSignatureTimeMs(timestamp: string): number | null {
 }
 
 /**
- * 去重键：优先事件 id（`payload.id`），否则消息 id（`d.id` / `d.message_id`）。
+ * 去重键：优先事件 id（`payload.id`）。
+ * 没有事件 id 时退回 `事件类型:消息 id`（`d.id`，否则 `d.message_id`），
+ * 这样不同类型共用同一个 `d.id` 不会被当成同一次投递。
  * 两者都没有时返回 undefined，调用方只靠时间戳窗口挡重放。
  */
 export function webhookReplayKey(packet: DataPacket): string | undefined {
@@ -155,9 +157,12 @@ export function webhookReplayKey(packet: DataPacket): string | undefined {
   const data = packet.d;
   if (!data || typeof data !== "object") return undefined;
   const record = data as Record<string, unknown>;
-  if (typeof record.id === "string" && record.id.length > 0) return `message:${record.id}`;
+  const eventType = typeof packet.t === "string" ? packet.t : "";
+  if (typeof record.id === "string" && record.id.length > 0) {
+    return `message:${eventType}:${record.id}`;
+  }
   if (typeof record.message_id === "string" && record.message_id.length > 0) {
-    return `message:${record.message_id}`;
+    return `message:${eventType}:${record.message_id}`;
   }
   return undefined;
 }

@@ -11,7 +11,7 @@ import {
   signValidationResponse,
   verifyWebhookSignature,
 } from "../src/webhook/signature.js";
-import { WebhookHandler } from "../src/webhook/handler.js";
+import { WebhookHandler, webhookReplayKey } from "../src/webhook/handler.js";
 import { MemoryReplayCache } from "../src/webhook/replay-cache.js";
 import { Bot } from "../src/bot.js";
 import { OpCode } from "../src/constants.js";
@@ -381,6 +381,29 @@ describe("Webhook 安全", () => {
     expect(received).toEqual(["evt-replay", "only-message"]);
     expect(debug.some((line) => line.includes("跳过重复事件"))).toBe(true);
     expect(warn.some((line) => line.includes("重复"))).toBe(false);
+  });
+
+  it("没有顶层事件 id 时，不同事件类型的相同 d.id 分别分发", async () => {
+    const received: string[] = [];
+    const handler = new WebhookHandler(
+      { secret: SECRET },
+      { onEvent: (packet) => void received.push(String(packet.t)) },
+    );
+
+    expect(webhookReplayKey({ op: 0, t: "MESSAGE_CREATE", d: { id: "shared-id" } })).toBe(
+      "message:MESSAGE_CREATE:shared-id",
+    );
+    expect(webhookReplayKey({ op: 0, t: "MESSAGE_AUDIT_PASS", d: { id: "shared-id" } })).toBe(
+      "message:MESSAGE_AUDIT_PASS:shared-id",
+    );
+
+    const create = { op: 0, t: "MESSAGE_CREATE", d: { id: "shared-id", content: "hi" } };
+    const audit = { op: 0, t: "MESSAGE_AUDIT_PASS", d: { id: "shared-id" } };
+    expect((await handler.handle(makeSigned(create))).status).toBe(200);
+    expect((await handler.handle(makeSigned(audit))).status).toBe(200);
+    expect((await handler.handle(makeSigned(create))).status).toBe(200);
+
+    expect(received).toEqual(["MESSAGE_CREATE", "MESSAGE_AUDIT_PASS"]);
   });
 
   it("不同事件 id 即使消息 id 相同也会分别分发", async () => {
